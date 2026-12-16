@@ -129,19 +129,8 @@ function authErrorRu(e) {
 
 function initAuth() {
   const form = document.getElementById("loginForm");
-  const toggle = document.getElementById("authToggle");
   const submit = document.getElementById("authSubmit");
   const err = document.getElementById("loginError");
-  const extra = document.getElementById("regExtra");
-  let regMode = false;
-
-  toggle.onclick = () => {
-    regMode = !regMode;
-    extra.hidden = !regMode;
-    submit.innerHTML = regMode ? "Создать аккаунт <span class=\"arrow\">→</span>" : "Войти <span class=\"arrow\">→</span>";
-    toggle.textContent = regMode ? "Уже есть аккаунт? Войти" : "Нет аккаунта? Зарегистрироваться";
-    err.hidden = true;
-  };
 
   form.onsubmit = async e => {
     e.preventDefault();
@@ -151,43 +140,20 @@ function initAuth() {
       const anonUser = await waitAnon();
       const login = document.getElementById("loginLogin").value.trim();
       const pass = document.getElementById("loginPass").value;
-
-      if (regMode) {
-        if (S.users.length) throw new Error("Регистрация закрыта — аккаунты создаёт разработчик в панели.");
-        const name = document.getElementById("regName").value.trim();
-        const rank = document.getElementById("regRank").value.trim() || "Instructor";
-        if (!name) throw new Error("Укажите имя (IC).");
-        if (S.users.some(u => (u.login || "").toLowerCase() === login.toLowerCase())) throw new Error("Такой логин уже занят.");
-        const docId = anonUser.uid;
-        const salt = uid();
-        const devPerms = { approve: true, edit_reports: true, create_instructors: true, build_forms: true, set_payouts: true, manage_balance: true };
-        await setDoc(doc(fdb, "users", docId), {
-          login, salt, passHash: await hashPass(pass, salt),
-          name, rank, email: login,
-          role: "developer", perms: devPerms,
-        });
-        await setDoc(doc(fdb, "uids", anonUser.uid), { userId: docId });
-        await setDoc(doc(fdb, "setup", "status"), { initialized: true, developer: docId });
-        localStorage.setItem(SESSION_KEY, docId);
-        S.sessionId = docId;
-        S.profile = { id: docId, login, name, rank, role: "developer", perms: devPerms };
-        enterApp();
-      } else {
-        const q = query(collection(fdb, "users"), where("login", "==", login));
-        const snap = await getDocs(q);
-        const hit = snap.docs[0];
-        if (!hit) throw new Error("Неверный логин или пароль.");
-        const data = hit.data();
-        if (data.passHash !== await hashPass(pass, data.salt || "")) throw new Error("Неверный логин или пароль.");
-        await setDoc(doc(fdb, "uids", anonUser.uid), { userId: hit.id });
-        localStorage.setItem(SESSION_KEY, hit.id);
-        S.sessionId = hit.id;
-        S.profile = { id: hit.id, ...data };
-        enterApp();
-      }
+      const q = query(collection(fdb, "users"), where("login", "==", login));
+      const snap = await getDocs(q);
+      const hit = snap.docs[0];
+      if (!hit) throw new Error("Неверный логин или пароль.");
+      const data = hit.data();
+      if (data.passHash !== await hashPass(pass, data.salt || "")) throw new Error("Неверный логин или пароль.");
+      await setDoc(doc(fdb, "uids", anonUser.uid), { userId: hit.id });
+      localStorage.setItem(SESSION_KEY, hit.id);
+      S.sessionId = hit.id;
+      S.profile = { id: hit.id, ...data };
+      enterApp();
     } catch (ex) {
       err.hidden = false;
-      err.textContent = ex?.message || ex?.code || "Ошибка входа.";
+      err.textContent = ex?.message || "Ошибка входа.";
     }
     submit.disabled = false;
   };
@@ -251,13 +217,11 @@ function subscribeAll() {
 
   subs.push(onSnapshot(collection(fdb, "users"), ds => {
     S.users = ds.docs.map(d => ({ id: d.id, ...d.data() }));
-    const toggle = document.getElementById("authToggle");
-    if (toggle) toggle.style.display = S.users.length ? "none" : "";
     if (S.sessionId) {
       const me = S.users.find(x => x.id === S.sessionId);
       if (me) {
         S.profile = me;
-        if (S.inApp) enterApp();
+        enterApp();
       } else if (S.profile) {
         toast("Ваш аккаунт был удалён", "bad");
         doLogout();

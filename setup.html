@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>LSPD Center — первичная настройка</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="bg" aria-hidden="true">
+    <div class="orb orb-1"></div>
+    <div class="orb orb-2"></div>
+    <div class="orb orb-3"></div>
+    <div class="noise"></div>
+  </div>
+
+  <section class="screen auth-screen">
+    <div class="auth-center">
+      <div class="brand-row">
+        <div class="badge-lspd">LSPD</div>
+        <div class="brand-text">Center <em>· первичная настройка</em></div>
+      </div>
+      <div class="glass card auth-card pop-in">
+        <div id="setupState" style="display:grid;gap:14px"><p class="muted" style="text-align:center">Проверяем состояние системы…</p></div>
+      </div>
+    </div>
+  </section>
+
+  <div id="toastRoot" class="toast-root"></div>
+
+  <script type="module">
+    import { firebaseConfig } from "./firebase-config.js";
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+    import { getAuth, onAuthStateChanged, signInAnonymously } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+    import { getFirestore, doc, getDoc, setDoc } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+
+    const app = initializeApp(firebaseConfig);
+    const auth = getAuth(app);
+    const fdb = getFirestore(app);
+    const uid = () => crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).slice(2) + Date.now().toString(36);
+
+    const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+    function toast(msg, type = "") {
+      const root = document.getElementById("toastRoot");
+      const el = document.createElement("div");
+      el.className = "toast " + type;
+      el.textContent = msg;
+      root.appendChild(el);
+      setTimeout(() => el.remove(), 3500);
+    }
+
+    async function hashPass(pass, salt) {
+      const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(salt + ":" + pass));
+      return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, "0")).join("");
+    }
+
+    function waitAnon() {
+      return new Promise((resolve, reject) => {
+        if (auth.currentUser) { resolve(auth.currentUser); return; }
+        const unsub = onAuthStateChanged(auth, u => { if (u) { unsub(); resolve(u); } });
+        signInAnonymously(auth).catch(e => { unsub(); reject(e); });
+      });
+    }
+
+    function showForm(anonUser) {
+      document.getElementById("setupState").innerHTML = `
+        <h1 class="grad-text" style="font-size:22px;text-align:center">Создание аккаунта разработчика</h1>
+        <p class="muted" style="text-align:center">Доступно, только пока в системе нет ни одного аккаунта.</p>
+        <form id="setupForm" style="display:grid;gap:14px" autocomplete="off">
+          <label class="field"><span>Логин</span><input id="sLogin" type="text" placeholder="например, dev" required></label>
+          <label class="field"><span>Пароль (мин. 6 символов)</span><input id="sPass" type="password" placeholder="••••••••" required></label>
+          <label class="field"><span>Имя (IC)</span><input id="sName" type="text" placeholder="Иван Петров" required></label>
+          <label class="field"><span>Звание</span><input id="sRank" type="text" value="Developer" required></label>
+          <button class="btn btn-primary btn-block shine" type="submit">Создать аккаунт →</button>
+          <div id="sErr" class="form-error" hidden></div>
+        </form>`;
+      document.getElementById("setupForm").onsubmit = async e => {
+        e.preventDefault();
+        const err = document.getElementById("sErr");
+        err.hidden = true;
+        try {
+          const login = document.getElementById("sLogin").value.trim();
+          const pass = document.getElementById("sPass").value;
+          const name = document.getElementById("sName").value.trim();
+          const rank = document.getElementById("sRank").value.trim() || "Developer";
+          if (pass.length < 6) throw new Error("Пароль минимум 6 символов.");
+          if (!name) throw new Error("Укажите имя.");
+          const salt = uid();
+          const perms = { approve: true, edit_reports: true, create_instructors: true, build_forms: true, set_payouts: true, manage_balance: true };
+          await setDoc(doc(fdb, "users", anonUser.uid), {
+            login, salt, passHash: await hashPass(pass, salt),
+            name, rank, email: login, role: "developer", perms,
+          });
+          await setDoc(doc(fdb, "uids", anonUser.uid), { userId: anonUser.uid });
+          await setDoc(doc(fdb, "setup", "status"), { initialized: true, developer: anonUser.uid });
+          document.getElementById("setupState").innerHTML = `
+            <h1 class="grad-text" style="font-size:22px;text-align:center">Готово ✅</h1>
+            <p class="muted" style="text-align:center">Аккаунт разработчика создан. Теперь войдите на главной странице сайта с этим логином и паролем.</p>`;
+          toast("Аккаунт разработчика создан", "ok");
+        } catch (ex) {
+          err.hidden = false;
+          err.textContent = ex?.message || "Не удалось создать аккаунт.";
+        }
+      };
+    }
+
+    waitAnon().then(async anonUser => {
+      const status = await getDoc(doc(fdb, "setup", "status")).catch(() => null);
+      if (status && status.exists()) {
+        document.getElementById("setupState").innerHTML = `
+          <h1 class="grad-text" style="font-size:22px;text-align:center">Инициализация уже выполнена</h1>
+          <p class="muted" style="text-align:center">Аккаунт разработчика существует. Актуальные аккаунты создаёт разработчик в панели управления.</p>`;
+        return;
+      }
+      showForm(anonUser);
+    }).catch(() => {
+      document.getElementById("setupState").innerHTML =
+        `<p class="form-error" style="text-align:center">Система недоступна. Проверьте конфиг и настройки проекта.</p>`;
+    });
+  </script>
+</body>
+</html>

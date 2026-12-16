@@ -34,25 +34,14 @@
           </label>
           <label class="field">
             <span>Пароль</span>
-            <input id="loginPass" type="password" placeholder="••••••••" required>
+            <input id="loginPass" type="password" placeholder="••••••••" autocomplete="current-password" required>
           </label>
-          <div id="regExtra" hidden style="display:grid;gap:14px">
-            <label class="field">
-              <span>Имя (IC)</span>
-              <input id="regName" type="text" placeholder="Иван Петров">
-            </label>
-            <label class="field">
-              <span>Звание</span>
-              <input id="regRank" type="text" value="Instructor">
-            </label>
-          </div>
           <button class="btn btn-primary btn-block shine" type="submit" id="authSubmit">Войти <span class="arrow">→</span></button>
-          <button class="btn btn-ghost btn-block" type="button" id="authToggle">Нет аккаунта? Зарегистрироваться</button>
           <div id="loginError" class="form-error" hidden></div>
         </form>
         <div class="demo-hint">
-          <div class="demo-title">Важно знать</div>
-          <div class="hint" style="text-align:center">Первый зарегистрированный аккаунт получает полный доступ разработчика. Дальнейшие аккаунты создаёт разработчик в панели управления.</div>
+          <div class="demo-title">Доступ в систему</div>
+          <div class="hint" style="text-align:center">Аккаунты выдаёт разработчик. Забыли пароль — обратитесь к нему.</div>
         </div>
       </div>
     </div>
