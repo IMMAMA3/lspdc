@@ -119,13 +119,12 @@ function closeModal() { document.getElementById("modalRoot").innerHTML = ""; }
 /* ---------- Auth ---------- */
 function authErrorRu(e) {
   const c = e?.code || "";
-  if (c.includes("invalid-credential") || c.includes("wrong-password") || c.includes("user-not-found")) return "Неверный email или пароль.";
-  if (c.includes("email-already-in-use")) return "Этот email уже зарегистрирован.";
+  if (c.includes("invalid-credential") || c.includes("wrong-password") || c.includes("user-not-found")) return "Неверный логин или пароль.";
+  if (c.includes("email-already-in-use")) return "Такой логин уже занят.";
   if (c.includes("weak-password")) return "Пароль слишком короткий (минимум 6 символов).";
-  if (c.includes("invalid-email")) return "Некорректный email.";
   if (c.includes("too-many-requests")) return "Слишком много попыток. Попробуйте позже.";
-  if (c.includes("network")) return "Нет соединения с Firebase. Проверьте интернет и конфиг.";
-  return "Ошибка: " + (c || "unknown");
+  if (c.includes("network")) return "Нет соединения с сервером. Проверьте интернет.";
+  return "Произошла ошибка. Попробуйте ещё раз.";
 }
 
 function initAuth() {
@@ -849,12 +848,10 @@ waitAnon()
     if (saved) S.sessionId = saved;
     subscribeAll();
   })
-  .catch(e => {
+  .catch(() => {
     const err = document.getElementById("loginError");
     err.hidden = false;
-    err.textContent = e?.code === "auth/operation-not-allowed"
-      ? "Firebase: включите Anonymous Sign-in (Security → Authentication → Sign-in method → Anonymous)."
-      : "Firebase: " + (e?.code || e?.message || "не удалось создать сессию. Проверьте конфиг.");
+    err.textContent = "Система авторизации временно недоступна. Попробуйте позже или сообщите разработчику.";
   });
 
 
