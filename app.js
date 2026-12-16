@@ -124,6 +124,7 @@ function authErrorRu(e) {
   if (c.includes("weak-password")) return "Пароль слишком короткий (минимум 6 символов).";
   if (c.includes("too-many-requests")) return "Слишком много попыток. Попробуйте позже.";
   if (c.includes("network")) return "Нет соединения с сервером. Проверьте интернет.";
+  if (c.includes("permission-denied")) return "Недостаточно прав для этого действия.";
   return "Произошла ошибка. Попробуйте ещё раз.";
 }
 
@@ -205,7 +206,10 @@ function subscribeAll() {
     if (ds.exists()) S.form = { id: ds.id, ...ds.data() };
     else {
       S.form = null;
-      if (isDev()) setDoc(doc(fdb, "form", "current"), defaultForm()).catch(() => {});
+      if (isDev()) {
+        setDoc(doc(fdb, "form", "current"), defaultForm())
+          .catch(e => toast("Не удалось создать форму по умолчанию: " + (e?.code || e?.message || "нет прав"), "bad"));
+      }
     }
     if (S.inApp) renderView();
   }));
@@ -525,8 +529,12 @@ async function approveReportTx(r, comment, paid) {
 let draft = null;
 
 function viewBuilder() {
-  if (!S.form) return `<div class="page-head"><h2 class="grad-text">🧩 Конструктор форм</h2></div>` + noForm();
-  if (!draft) draft = JSON.parse(JSON.stringify(S.form));
+  if (!S.form && !isDev()) return `<div class="page-head"><h2 class="grad-text">🧩 Конструктор форм</h2></div>` + noForm();
+  if (!draft) {
+    const src = S.form || defaultForm();
+    draft = JSON.parse(JSON.stringify(src));
+    delete draft.id;
+  }
   const f = draft;
   const fieldCard = (fl, i) => `
   <div class="fb-field glass" data-i="${i}">
@@ -577,7 +585,11 @@ function viewBuilder() {
 }
 
 function bindBuilder() {
-  draft = draft ? draft : JSON.parse(JSON.stringify(S.form));
+  if (!draft) {
+    const src = S.form || defaultForm();
+    draft = JSON.parse(JSON.stringify(src));
+    delete draft.id;
+  }
   const rerender = () => { renderNav(); renderView(); };
 
   document.getElementById("fbTitle").oninput = e => draft.title = e.target.value;
