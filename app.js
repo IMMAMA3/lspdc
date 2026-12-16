@@ -57,6 +57,7 @@ const fmtMoney = n => (n < 0 ? "−" : "") + Math.abs(n || 0).toLocaleString("ru
 const can = p => !!(S.profile && (S.profile.role === "developer" || S.profile.perms?.[p]));
 const isDev = () => S.profile?.role === "developer";
 const myId = () => S.profile?.id;
+const isInst = () => S.profile?.role === "instructor";
 const examField = () => (S.form?.fields || []).find(f => f.type === "radio") || null;
 const balanceOf = id => S.balances[id] || 0;
 
@@ -258,7 +259,8 @@ function renderNav() {
   tabs.push({ id: "fill", label: "📝 Отправить отчёт" });
   tabs.push({ id: "payroll", label: "💰 Выплаты" });
   if (can("build_forms")) tabs.push({ id: "builder", label: "🧩 Конструктор форм" });
-  if (can("create_instructors")) tabs.push({ id: "users", label: "👥 Пользователи" });
+  // Панель доступов недоступна роли «инструктор», даже если галочка была выдана
+  if (can("create_instructors") && !isInst()) tabs.push({ id: "users", label: "👥 Пользователи" });
 
   const nav = document.getElementById("navTabs");
   nav.innerHTML = tabs.map(t => `<button class="tab ${t.id === S.view ? "active" : ""}" data-view="${t.id}">${t.label}</button>`).join("");
@@ -342,8 +344,8 @@ function viewReports() {
       <td>${statusChip(r.status)}</td>
       <td><div class="fb-toolbar">
         <button class="btn btn-sm" data-view-r="${r.id}">Просмотр</button>
-        ${can("edit_reports") ? `<button class="btn btn-sm" data-edit-r="${r.id}">✏️</button>` : ""}
-        ${can("approve") && r.status === "pending" ? `
+        ${can("edit_reports") && !(r.instructorId === myId() && isInst()) ? `<button class="btn btn-sm" data-edit-r="${r.id}">✏️</button>` : ""}
+        ${can("approve") && r.status === "pending" && !(r.instructorId === myId() && isInst()) ? `
           <button class="btn btn-sm btn-ok" data-approve-r="${r.id}">Одобрить</button>
           <button class="btn btn-sm btn-bad" data-reject-r="${r.id}">Отклонить</button>` : ""}
       </div></td>
@@ -450,6 +452,12 @@ function bindFill() {
 function openReview(id, editMode, approveMode = false, rejectMode = false) {
   const r = S.reports.find(x => x.id === id);
   if (!r || !S.form) return;
+  // Защита: инструктор не может проверять, одобрять или редактировать собственный отчёт
+  // (руководство и разработчик — могут)
+  if (r.instructorId === myId() && isInst() && (editMode || approveMode || rejectMode)) {
+    toast("Инструктор не может проверять свой отчёт", "bad");
+    return;
+  }
   const inst = S.users.find(u => u.id === r.instructorId);
   const editable = editMode && can("edit_reports");
   const review = (approveMode || rejectMode) && can("approve");
