@@ -520,11 +520,15 @@ function openReview(id, editMode, approveMode = false, rejectMode = false) {
 /* Одобрение + начисление выплаты атомарной транзакцией */
 async function approveReportTx(r, comment, paid) {
   await runTransaction(fdb, async tx => {
+    // ВАЖНО: все чтения — строго до записей
+    let current = 0;
+    if (paid > 0) {
+      const b = await tx.get(doc(fdb, "balances", r.instructorId));
+      current = b.exists() ? b.data().amount : 0;
+    }
     tx.update(doc(fdb, "reports", r.id), { status: "approved", comment, reviewedBy: S.profile.name, reviewedAt: Date.now() });
     if (paid > 0) {
-      const bref = doc(fdb, "balances", r.instructorId);
-      const b = await tx.get(bref);
-      tx.set(bref, { amount: (b.exists() ? b.data().amount : 0) + paid });
+      tx.set(doc(fdb, "balances", r.instructorId), { amount: current + paid });
       tx.set(doc(fdb, "history", uid()), {
         userId: r.instructorId, userName: r.instructorName || "",
         amount: paid, type: "accrual",

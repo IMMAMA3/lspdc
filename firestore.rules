@@ -28,16 +28,28 @@ service cloud.firestore {
     // Пользователи и доступы
     match /users/{uid} {
       allow read: if request.auth != null;
-      // Разработчик создаёт аккаунты; самостоятельная регистрация — только самый первый
-      // аккаунт (разработчик), пока не установлен маркер инициализации setup/status
+      // Создание аккаунтов:
+      // - разработчик — любых;
+      // - руководство с доступом 'create_instructors' — только инструкторов и руководство
+      //   (инструкторам создание запрещено, разработчика создать не может никто кроме dev);
+      // - самый первый аккаунт (разработчик) — через саморегистрацию до маркера setup.
       allow create: if isDev()
+        || (has('create_instructors')
+            && myProfile().data.role != 'instructor'
+            && request.resource.data.role in ['instructor', 'chief'])
         || (request.auth.uid == uid
             && myUserId() == null
             && !exists(/databases/$(database)/documents/users/$(request.auth.uid))
             && !exists(/databases/$(database)/documents/setup/status)
             && request.resource.data.role == 'developer');
+      // Изменение существующих (роли/доступы) — только разработчик
       allow update: if isDev();
-      allow delete: if isDev() && uid != myUserId();
+      // Удаление — разработчик или руководство с доступом (нельзя удалить себя и разработчика)
+      allow delete: if isDev()
+        || (has('create_instructors')
+            && myProfile().data.role != 'instructor'
+            && uid != myUserId()
+            && resource.data.role != 'developer');
     }
 
     // Маркер «разработчик уже зарегистрирован» — закрывает публичную регистрацию
