@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>LSPD Center — Evolve-RP</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+  <!-- Анимированный фон -->
+  <div class="bg" aria-hidden="true">
+    <div class="orb orb-1"></div>
+    <div class="orb orb-2"></div>
+    <div class="orb orb-3"></div>
+    <div class="noise"></div>
+  </div>
+  <div class="sparkles" id="sparkles" aria-hidden="true"></div>
+
+  <!-- Экран входа -->
+  <section id="authScreen" class="screen auth-screen">
+    <div class="auth-center">
+      <div class="brand-row">
+        <div class="badge-lspd">LSPD</div>
+        <div class="brand-text">Center <em>· Evolve-RP</em></div>
+      </div>
+      <div class="glass card auth-card pop-in">
+        <h1 class="grad-text">Вход в систему</h1>
+        <p class="muted">Отчёты инструкторов · одобрение · панель разработчика</p>
+        <form id="loginForm" autocomplete="off">
+          <label class="field">
+            <span>Логин</span>
+            <input id="loginLogin" type="text" placeholder="например, ivanov" autocomplete="username" required>
+          </label>
+          <label class="field">
+            <span>Пароль</span>
+            <input id="loginPass" type="password" placeholder="••••••••" required>
+          </label>
+          <div id="regExtra" hidden style="display:grid;gap:14px">
+            <label class="field">
+              <span>Имя (IC)</span>
+              <input id="regName" type="text" placeholder="Иван Петров">
+            </label>
+            <label class="field">
+              <span>Звание</span>
+              <input id="regRank" type="text" value="Instructor">
+            </label>
+          </div>
+          <button class="btn btn-primary btn-block shine" type="submit" id="authSubmit">Войти <span class="arrow">→</span></button>
+          <button class="btn btn-ghost btn-block" type="button" id="authToggle">Нет аккаунта? Зарегистрироваться</button>
+          <div id="loginError" class="form-error" hidden></div>
+        </form>
+        <div class="demo-hint">
+          <div class="demo-title">Подключение Firebase</div>
+          <div class="hint" style="text-align:center">Вставьте конфиг вашего проекта в файл <code style="padding:2px 8px;border-radius:8px;background:var(--glass-2);border:1px solid var(--stroke)">firebase-config.js</code>. Первый зарегистрированный аккаунт автоматически становится Разработчиком.</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Основное приложение -->
+  <section id="appScreen" class="screen hidden">
+    <header class="topbar glass">
+      <div class="brand-row">
+        <div class="badge-lspd small">LSPD</div>
+        <div class="brand-text">Center</div>
+      </div>
+      <nav class="tabs" id="navTabs"></nav>
+      <div class="user-chip">
+        <div class="user-meta">
+          <b id="uiUserName"></b>
+          <span id="uiUserRole"></span>
+        </div>
+        <div class="avatar" id="uiUserAvatar"></div>
+        <button class="btn btn-ghost btn-icon" id="btnLogout" title="Выйти">⏻</button>
+      </div>
+    </header>
+    <main class="content" id="views"></main>
+  </section>
+
+  <div id="modalRoot"></div>
+  <div id="toastRoot" class="toast-root"></div>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>

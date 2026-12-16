@@ -1,0 +1,861 @@
+"use strict";
+
+/* ============ LSPD Center — Firebase (Auth + Firestore) ============ */
+
+import { firebaseConfig } from "./firebase-config.js";
+import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+import {
+  getAuth, onAuthStateChanged, signInAnonymously,
+} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+import {
+  getFirestore, doc, getDoc, setDoc, updateDoc, deleteDoc, addDoc,
+  collection, onSnapshot, query, orderBy, limit, getDocs, where, runTransaction,
+} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+
+const app = initializeApp(firebaseConfig);
+const auth = getAuth(app);
+const fdb = getFirestore(app);
+
+const SDK = "https://www.gstatic.com/firebasejs/10.12.2";
+const SESSION_KEY = "lspd_session_v2";
+
+/* ---------- Константы ---------- */
+const PERMS = [
+  { key: "approve",            label: "Одобрение / отклонение отчётов" },
+  { key: "edit_reports",       label: "Редактирование отчётов" },
+  { key: "create_instructors", label: "Создание аккаунтов инструкторов" },
+  { key: "build_forms",        label: "Конструктор форм" },
+  { key: "set_payouts",        label: "Настройка выплат за экзамены" },
+  { key: "manage_balance",     label: "Списание с баланса сотрудников" },
+];
+
+const FIELD_TYPES = [
+  { v: "text",     label: "Короткий ответ" },
+  { v: "textarea", label: "Развёрнутый ответ" },
+  { v: "radio",    label: "Один из списка" },
+  { v: "checkbox", label: "Несколько из списка" },
+  { v: "select",   label: "Выпадающий список" },
+  { v: "number",   label: "Число" },
+];
+
+/* ---------- Состояние (зеркало Firestore) ---------- */
+const S = {
+  profile: null,   // документ users/{id} текущего пользователя
+  sessionId: null, // id профиля из localStorage
+  users: [], form: null, payouts: {}, reports: [], balances: {}, history: [],
+  view: "dash", inApp: false,
+};
+
+let subs = [];
+function clearSubs() { subs.forEach(un => un()); subs = []; }
+
+const uid = () => (crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).slice(2) + Date.now().toString(36));
+const fmt = ts => ts ? new Date(ts).toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", year: "2-digit", hour: "2-digit", minute: "2-digit" }) : "—";
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const fmtMoney = n => (n < 0 ? "−" : "") + Math.abs(n || 0).toLocaleString("ru-RU") + " $";
+
+const can = p => !!(S.profile && (S.profile.role === "developer" || S.profile.perms?.[p]));
+const isDev = () => S.profile?.role === "developer";
+const myId = () => S.profile?.id;
+const examField = () => (S.form?.fields || []).find(f => f.type === "radio") || null;
+const balanceOf = id => S.balances[id] || 0;
+
+async function hashPass(pass, salt) {
+  const s = salt + ":" + pass;
+  if (window.crypto?.subtle) {
+    const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s));
+    return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, "0")).join("");
+  }
+  let h = 5381;
+  for (let i = 0; i < s.length; i++) h = ((h * 33) ^ s.charCodeAt(i)) >>> 0;
+  return "djb2_" + h.toString(16);
+}
+
+function defaultForm() {
+  return {
+    title: "Отчёт о принятии экзамена",
+    description: "Заполняется инструктором после проведения экзамена с курсантом.",
+    fields: [
+      { id: uid(), type: "text", label: "Nick Name курсанта", required: true, options: [] },
+      { id: uid(), type: "radio", label: "Экзамен", required: true, options: ["Лекция", "Теория", "Арест", "10-55"] },
+      { id: uid(), type: "radio", label: "Результат", required: true, options: ["Сдал", "Не сдал"] },
+      { id: uid(), type: "number", label: "Балл (из 100)", required: true, options: [] },
+      { id: uid(), type: "text", label: "Ссылка на доказательство", required: false, options: [] },
+      { id: uid(), type: "textarea", label: "Комментарий инструктора", required: false, options: [] },
+    ],
+  };
+}
+
+/* ---------- Блёстки / тосты / модалки ---------- */
+function initSparkles() {
+  const box = document.getElementById("sparkles");
+  const n = window.innerWidth < 760 ? 18 : 42;
+  let html = "";
+  for (let i = 0; i < n; i++) {
+    const size = (2 + Math.random() * 3).toFixed(1);
+    html += `<span class="spark" style="left:${(Math.random() * 100).toFixed(2)}%;top:${(Math.random() * 100).toFixed(2)}%;width:${size}px;height:${size}px;animation-duration:${(3 + Math.random() * 5).toFixed(2)}s;animation-delay:${(Math.random() * 6).toFixed(2)}s"></span>`;
+  }
+  box.innerHTML = html;
+}
+
+function toast(msg, type = "") {
+  const root = document.getElementById("toastRoot");
+  const el = document.createElement("div");
+  el.className = "toast " + type;
+  el.textContent = msg;
+  root.appendChild(el);
+  setTimeout(() => { el.classList.add("out"); setTimeout(() => el.remove(), 320); }, 3200);
+}
+
+function openModal(html) {
+  closeModal();
+  const root = document.getElementById("modalRoot");
+  root.innerHTML = `<div class="modal-overlay" id="modalOverlay"><div class="modal glass">${html}</div></div>`;
+  const ov = document.getElementById("modalOverlay");
+  ov.addEventListener("mousedown", e => { if (e.target.id === "modalOverlay") closeModal(); });
+  ov.querySelectorAll("[data-close]").forEach(b => b.onclick = closeModal);
+}
+function closeModal() { document.getElementById("modalRoot").innerHTML = ""; }
+/* ---------- Auth ---------- */
+function authErrorRu(e) {
+  const c = e?.code || "";
+  if (c.includes("invalid-credential") || c.includes("wrong-password") || c.includes("user-not-found")) return "Неверный email или пароль.";
+  if (c.includes("email-already-in-use")) return "Этот email уже зарегистрирован.";
+  if (c.includes("weak-password")) return "Пароль слишком короткий (минимум 6 символов).";
+  if (c.includes("invalid-email")) return "Некорректный email.";
+  if (c.includes("too-many-requests")) return "Слишком много попыток. Попробуйте позже.";
+  if (c.includes("network")) return "Нет соединения с Firebase. Проверьте интернет и конфиг.";
+  return "Ошибка: " + (c || "unknown");
+}
+
+function initAuth() {
+  const form = document.getElementById("loginForm");
+  const toggle = document.getElementById("authToggle");
+  const submit = document.getElementById("authSubmit");
+  const err = document.getElementById("loginError");
+  const extra = document.getElementById("regExtra");
+  let regMode = false;
+
+  toggle.onclick = () => {
+    regMode = !regMode;
+    extra.hidden = !regMode;
+    submit.innerHTML = regMode ? "Создать аккаунт <span class=\"arrow\">→</span>" : "Войти <span class=\"arrow\">→</span>";
+    toggle.textContent = regMode ? "Уже есть аккаунт? Войти" : "Нет аккаунта? Зарегистрироваться";
+    err.hidden = true;
+  };
+
+  form.onsubmit = async e => {
+    e.preventDefault();
+    err.hidden = true;
+    submit.disabled = true;
+    try {
+      const anonUser = await waitAnon();
+      const login = document.getElementById("loginLogin").value.trim();
+      const pass = document.getElementById("loginPass").value;
+
+      if (regMode) {
+        if (S.users.length) throw new Error("Регистрация закрыта — аккаунты создаёт разработчик в панели.");
+        const name = document.getElementById("regName").value.trim();
+        const rank = document.getElementById("regRank").value.trim() || "Instructor";
+        if (!name) throw new Error("Укажите имя (IC).");
+        if (S.users.some(u => (u.login || "").toLowerCase() === login.toLowerCase())) throw new Error("Такой логин уже занят.");
+        const docId = anonUser.uid;
+        const salt = uid();
+        const devPerms = { approve: true, edit_reports: true, create_instructors: true, build_forms: true, set_payouts: true, manage_balance: true };
+        await setDoc(doc(fdb, "users", docId), {
+          login, salt, passHash: await hashPass(pass, salt),
+          name, rank, email: login,
+          role: "developer", perms: devPerms,
+        });
+        await setDoc(doc(fdb, "uids", anonUser.uid), { userId: docId });
+        await setDoc(doc(fdb, "setup", "status"), { initialized: true, developer: docId });
+        localStorage.setItem(SESSION_KEY, docId);
+        S.sessionId = docId;
+        S.profile = { id: docId, login, name, rank, role: "developer", perms: devPerms };
+        enterApp();
+      } else {
+        const q = query(collection(fdb, "users"), where("login", "==", login));
+        const snap = await getDocs(q);
+        const hit = snap.docs[0];
+        if (!hit) throw new Error("Неверный логин или пароль.");
+        const data = hit.data();
+        if (data.passHash !== await hashPass(pass, data.salt || "")) throw new Error("Неверный логин или пароль.");
+        await setDoc(doc(fdb, "uids", anonUser.uid), { userId: hit.id });
+        localStorage.setItem(SESSION_KEY, hit.id);
+        S.sessionId = hit.id;
+        S.profile = { id: hit.id, ...data };
+        enterApp();
+      }
+    } catch (ex) {
+      err.hidden = false;
+      err.textContent = ex?.message || ex?.code || "Ошибка входа.";
+    }
+    submit.disabled = false;
+  };
+}
+
+function doLogout() {
+  S.sessionId = null;
+  S.profile = null;
+  localStorage.removeItem(SESSION_KEY);
+  showAuth();
+}
+
+/* Гарантирует анонимную сессию Firebase (нужна для правил безопасности) */
+function waitAnon() {
+  return new Promise((resolve, reject) => {
+    if (auth.currentUser) { resolve(auth.currentUser); return; }
+    const unsub = onAuthStateChanged(auth, u => {
+      if (u) { unsub(); resolve(u); }
+    });
+    signInAnonymously(auth).catch(e => { unsub(); reject(e); });
+  });
+}
+
+function showAuth() {
+  S.inApp = false;
+  document.getElementById("appScreen").classList.add("hidden");
+  document.getElementById("authScreen").classList.remove("hidden");
+}
+
+function enterApp() {
+  if (!S.profile) return;
+  if (!S.inApp) {
+    S.inApp = true;
+    S.view = "dash";
+    document.getElementById("authScreen").classList.add("hidden");
+    document.getElementById("appScreen").classList.remove("hidden");
+    document.getElementById("btnLogout").onclick = doLogout;
+  }
+  document.getElementById("uiUserName").textContent = S.profile.name;
+  document.getElementById("uiUserRole").textContent = S.profile.rank;
+  document.getElementById("uiUserAvatar").textContent = S.profile.name.trim().charAt(0).toUpperCase();
+  renderNav();
+  renderView();
+}
+
+/* ---------- Подписки Firestore (живая синхронизация) ---------- */
+function subscribeAll() {
+  subs.push(onSnapshot(doc(fdb, "form", "current"), ds => {
+    if (ds.exists()) S.form = { id: ds.id, ...ds.data() };
+    else {
+      S.form = null;
+      if (isDev()) setDoc(doc(fdb, "form", "current"), defaultForm()).catch(() => {});
+    }
+    if (S.inApp) renderView();
+  }));
+
+  subs.push(onSnapshot(doc(fdb, "payouts", "current"), ds => {
+    S.payouts = ds.exists() ? (ds.data().values || {}) : {};
+    if (S.inApp) renderView();
+  }));
+
+  subs.push(onSnapshot(collection(fdb, "users"), ds => {
+    S.users = ds.docs.map(d => ({ id: d.id, ...d.data() }));
+    const toggle = document.getElementById("authToggle");
+    if (toggle) toggle.style.display = S.users.length ? "none" : "";
+    if (S.sessionId) {
+      const me = S.users.find(x => x.id === S.sessionId);
+      if (me) {
+        S.profile = me;
+        if (S.inApp) enterApp();
+      } else if (S.profile) {
+        toast("Ваш аккаунт был удалён", "bad");
+        doLogout();
+      }
+    }
+    if (S.inApp) renderView();
+  }));
+
+  subs.push(onSnapshot(query(collection(fdb, "reports"), orderBy("submittedAt", "desc")), ds => {
+    S.reports = ds.docs.map(d => ({ id: d.id, ...d.data() }));
+    if (S.inApp) renderView();
+  }));
+
+  subs.push(onSnapshot(collection(fdb, "balances"), ds => {
+    S.balances = {};
+    ds.docs.forEach(d => { S.balances[d.id] = d.data().amount || 0; });
+    if (S.inApp) renderView();
+  }));
+
+  subs.push(onSnapshot(query(collection(fdb, "history"), orderBy("at", "desc"), limit(200)), ds => {
+    S.history = ds.docs.map(d => ({ id: d.id, ...d.data() }));
+    if (S.inApp) renderView();
+  }));
+}
+
+/* ---------- Навигация ---------- */
+function renderNav() {
+  const tabs = [{ id: "dash", label: "📊 Обзор" }];
+  tabs.push({ id: "reports", label: "🗂 Отчёты" });
+  tabs.push({ id: "fill", label: "📝 Отправить отчёт" });
+  tabs.push({ id: "payroll", label: "💰 Выплаты" });
+  if (can("build_forms")) tabs.push({ id: "builder", label: "🧩 Конструктор форм" });
+  if (can("create_instructors")) tabs.push({ id: "users", label: "👥 Пользователи" });
+
+  const nav = document.getElementById("navTabs");
+  nav.innerHTML = tabs.map(t => `<button class="tab ${t.id === S.view ? "active" : ""}" data-view="${t.id}">${t.label}</button>`).join("");
+  nav.querySelectorAll(".tab").forEach(b => b.onclick = () => { S.view = b.dataset.view; renderNav(); renderView(); });
+}
+
+function renderView() {
+  if (!S.inApp) return;
+  const v = document.getElementById("views");
+  v.className = "content view-anim";
+  if (S.view === "dash")     { v.innerHTML = viewDash(); bindDash(); }
+  if (S.view === "reports")  { v.innerHTML = viewReports(); bindReports(); }
+  if (S.view === "fill")     { v.innerHTML = viewFill(); bindFill(); }
+  if (S.view === "payroll")  { v.innerHTML = viewPayroll(); bindPayroll(); }
+  if (S.view === "builder")  { v.innerHTML = viewBuilder(); bindBuilder(); }
+  if (S.view === "users")    { v.innerHTML = viewUsers(); bindUsers(); }
+}
+/* ---------- Статусы / роутер-хелперы ---------- */
+const STATUS_RU = { pending: "На рассмотрении", approved: "Одобрен", rejected: "Отклонён" };
+const statusChip = s => `<span class="chip ${s}">● ${STATUS_RU[s] || s}</span>`;
+const noForm = () => `<div class="glass empty">Форма ещё не настроена — разработчик задаст поля в конструкторе 🧩</div>`;
+
+/* ---------- Обзор ---------- */
+function reportStats() {
+  const list = can("approve") ? S.reports : S.reports.filter(r => r.instructorId === myId());
+  return {
+    total: list.length,
+    pending: list.filter(r => r.status === "pending").length,
+    approved: list.filter(r => r.status === "approved").length,
+    rejected: list.filter(r => r.status === "rejected").length,
+  };
+}
+
+function viewDash() {
+  const s = reportStats();
+  const scope = can("approve") ? "Все отчёты системы" : "Ваши отчёты";
+  return `
+  <div class="page-head">
+    <h2 class="grad-text">Привет, ${esc(S.profile.name)}! 👋</h2>
+    <span class="chip rank">${esc(S.profile.rank)}</span>
+  </div>
+  <div class="grid grid-3">
+    <div class="glass stat"><span class="ico">🗂</span><b>${s.total}</b><span>${scope}</span></div>
+    <div class="glass stat"><span class="ico">⏳</span><b>${s.pending}</b><span>На рассмотрении</span></div>
+    <div class="glass stat"><span class="ico">✅</span><b>${s.approved}</b><span>Одобрено</span></div>
+    <div class="glass stat"><span class="ico">❌</span><b>${s.rejected}</b><span>Отклонено</span></div>
+    <div class="glass stat"><span class="ico">💰</span><b>${fmtMoney(balanceOf(myId()))}</b><span>Баланс</span></div>
+  </div>
+  ${S.form ? `<div class="glass card">
+    <h3 style="margin-bottom:6px">${esc(S.form.title)}</h3>
+    <p class="muted" style="margin-bottom:14px">${esc(S.form.description)}</p>
+    <div class="fb-toolbar">
+      <button class="btn btn-primary shine" data-go="fill">Заполнить отчёт <span class="arrow">→</span></button>
+      <button class="btn" data-go="reports">Смотреть отчёты</button>
+      ${can("build_forms") ? `<button class="btn" data-go="builder">🧩 Конструктор</button>` : ""}
+    </div>
+  </div>` : noForm()}`;
+}
+
+function bindDash() {
+  document.querySelectorAll("[data-go]").forEach(b => b.onclick = () => { S.view = b.dataset.go; renderNav(); renderView(); });
+}
+
+/* ---------- Отчёты ---------- */
+function visibleReports() {
+  return can("approve") ? S.reports : S.reports.filter(r => r.instructorId === myId());
+}
+
+function viewReports() {
+  const list = visibleReports();
+  const filter = window.__repFilter || "all";
+  const filtered = filter === "all" ? list : list.filter(r => r.status === filter);
+  const rows = filtered.map(r => {
+    const inst = S.users.find(u => u.id === r.instructorId);
+    const f0 = S.form?.fields?.[0];
+    const firstVal = f0 ? String(r.answers?.[f0.id] ?? "—") : "—";
+    return `<tr>
+      <td>#${r.id.slice(0, 5).toUpperCase()}<span class="sub">${fmt(r.submittedAt)}</span></td>
+      <td>${esc(inst ? inst.name : r.instructorName || "—")}<span class="sub">${esc(inst ? inst.rank : "")}</span></td>
+      <td>${esc(firstVal.length > 24 ? firstVal.slice(0, 24) + "…" : firstVal)}</td>
+      <td>${statusChip(r.status)}</td>
+      <td><div class="fb-toolbar">
+        <button class="btn btn-sm" data-view-r="${r.id}">Просмотр</button>
+        ${can("edit_reports") ? `<button class="btn btn-sm" data-edit-r="${r.id}">✏️</button>` : ""}
+        ${can("approve") && r.status === "pending" ? `
+          <button class="btn btn-sm btn-ok" data-approve-r="${r.id}">Одобрить</button>
+          <button class="btn btn-sm btn-bad" data-reject-r="${r.id}">Отклонить</button>` : ""}
+      </div></td>
+    </tr>`;
+  }).join("");
+
+  const filters = [["all", "Все"], ["pending", "На рассмотрении"], ["approved", "Одобрены"], ["rejected", "Отклонены"]]
+    .map(([k, l]) => `<button class="tab ${filter === k ? "active" : ""}" data-f="${k}">${l}</button>`).join("");
+
+  return `
+  <div class="page-head"><h2 class="grad-text">${can("approve") ? "Все отчёты" : "Мои отчёты"}</h2></div>
+  <div class="tabs" style="justify-content:flex-start">${filters}</div>
+  <div class="glass table-wrap">
+    ${filtered.length ? `<table>
+      <thead><tr><th>Отчёт</th><th>Инструктор</th><th>Курсант</th><th>Статус</th><th>Действия</th></tr></thead>
+      <tbody>${rows}</tbody></table>` : `<div class="empty">Пока нет отчётов 🗂</div>`}
+  </div>`;
+}
+
+function bindReports() {
+  document.querySelectorAll("[data-f]").forEach(b => b.onclick = () => { window.__repFilter = b.dataset.f; renderView(); });
+  document.querySelectorAll("[data-view-r],[data-edit-r]").forEach(b => b.onclick = () => openReview(b.dataset.viewR || b.dataset.editR, !!b.dataset.editR, false, false));
+  document.querySelectorAll("[data-approve-r]").forEach(b => b.onclick = () => openReview(b.dataset.approveR, false, true, false));
+  document.querySelectorAll("[data-reject-r]").forEach(b => b.onclick = () => openReview(b.dataset.rejectR, false, false, true));
+}
+/* ---------- Рендер одного поля формы ---------- */
+function renderAnswerInput(f, val, { disabled = false, name = "ans" } = {}) {
+  const d = disabled ? "disabled" : "";
+  if (f.type === "textarea") return `<textarea name="${name}" data-fid="${f.id}" ${d}>${esc(val ?? "")}</textarea>`;
+  if (f.type === "select") return `<select name="${name}" data-fid="${f.id}" ${d}>
+      <option value="">— выберите —</option>
+      ${f.options.map(o => `<option ${val === o ? "selected" : ""}>${esc(o)}</option>`).join("")}
+    </select>`;
+  if (f.type === "radio") return f.options.map(o => `
+      <label class="check-row"><input type="radio" name="${name}_${f.id}" value="${esc(o)}" data-fid="${f.id}" ${val === o ? "checked" : ""} ${d}> ${esc(o)}</label>`).join("");
+  if (f.type === "checkbox") return f.options.map(o => `
+      <label class="check-row"><input type="checkbox" name="${name}_${f.id}" value="${esc(o)}" data-fid="${f.id}" ${(val || []).includes(o) ? "checked" : ""} ${d}> ${esc(o)}</label>`).join("");
+  return `<input type="${f.type}" name="${name}" data-fid="${f.id}" value="${esc(val ?? "")}" ${d}>`;
+}
+
+function collectAnswers(scopeEl, fields) {
+  const answers = {};
+  for (const f of fields) {
+    if (f.type === "radio") answers[f.id] = scopeEl.querySelector(`[data-fid="${f.id}"]:checked`)?.value ?? "";
+    else if (f.type === "checkbox")
+      answers[f.id] = [...scopeEl.querySelectorAll(`[data-fid="${f.id}"]`)].filter(i => i.checked).map(i => i.value);
+    else answers[f.id] = scopeEl.querySelector(`[data-fid="${f.id}"]`)?.value ?? "";
+  }
+  return answers;
+}
+
+/* ---------- Отправить отчёт ---------- */
+function viewFill() {
+  if (!S.form) return `<div class="page-head"><h2 class="grad-text">Отправить отчёт</h2></div>` + noForm();
+  const f = S.form;
+  return `
+  <div class="page-head"><h2 class="grad-text">Отправить отчёт</h2></div>
+  <div class="grid grid-2" style="align-items:start">
+    <form class="glass card" id="fillForm" style="display:grid;gap:16px">
+      <div><h3 style="font-size:19px">${esc(f.title)}</h3><p class="muted" style="margin-top:4px">${esc(f.description)}</p></div>
+      ${f.fields.map(fl => `<div class="field"><span>${esc(fl.label)} ${fl.required ? '<i style="color:var(--bad)">*</i>' : ""}</span>${renderAnswerInput(fl)}</div>`).join("")}
+      <hr class="divider">
+      <button class="btn btn-primary btn-block shine" type="submit">Отправить на рассмотрение <span class="arrow">→</span></button>
+      <div id="fillError" class="form-error" hidden></div>
+    </form>
+    <div class="glass card hint" style="display:grid;gap:10px">
+      <b>Как это работает</b>
+      <span>1. Инструктор заполняет отчёт об экзамене и отправляет его.</span>
+      <span>2. Отчёт получает статус <b>«На рассмотрении»</b>.</span>
+      <span>3. Звание выше Инструктора (или тот, кому выдан доступ) одобряет или отклоняет отчёт.</span>
+      <span>4. При одобрении сумма за экзамен зачисляется на баланс автоматически.</span>
+      <span>5. Руководитель со спец. доступом списывает с баланса (например, после выплаты в игре).</span>
+    </div>
+  </div>`;
+}
+
+function bindFill() {
+  document.getElementById("fillForm").addEventListener("submit", async e => {
+    e.preventDefault();
+    const err = document.getElementById("fillError");
+    const answers = collectAnswers(e.target, S.form.fields);
+    const missing = S.form.fields.filter(f => {
+      if (!f.required) return false;
+      const v = answers[f.id];
+      return f.type === "checkbox" ? !v.length : !String(v).trim();
+    });
+    if (missing.length) {
+      err.hidden = false;
+      err.textContent = "Заполните обязательные поля: " + missing.map(f => f.label).join(", ");
+      return;
+    }
+    try {
+      await addDoc(collection(fdb, "reports"), {
+        instructorId: myId(), instructorName: S.profile.name,
+        answers, status: "pending", submittedAt: Date.now(),
+        reviewedBy: null, reviewedAt: null, comment: "",
+      });
+      toast("Отчёт отправлен на рассмотрение!", "ok");
+      S.view = "reports"; renderNav(); renderView();
+    } catch (ex) { toast(authErrorRu(ex), "bad"); }
+  });
+}
+/* ---------- Просмотр / одобрение / отклонение / редактирование ---------- */
+function openReview(id, editMode, approveMode = false, rejectMode = false) {
+  const r = S.reports.find(x => x.id === id);
+  if (!r || !S.form) return;
+  const inst = S.users.find(u => u.id === r.instructorId);
+  const editable = editMode && can("edit_reports");
+  const review = (approveMode || rejectMode) && can("approve");
+
+  const qa = S.form.fields.map(f => {
+    const v = r.answers?.[f.id] ?? "";
+    const shown = f.type === "checkbox" ? ((v || []).join(", ") || "—") : (String(v) || "—");
+    return `<div class="qa-item"><div class="q">${esc(f.label)}${f.required ? " *" : ""}</div>
+      ${editable ? `<div style="margin-top:6px">${renderAnswerInput(f, v)}</div>`
+        : `<div class="a">${esc(shown)}</div>`}
+    </div>`;
+  }).join("");
+
+  const title = approveMode ? "Одобрить отчёт" : rejectMode ? "Отклонить отчёт" : editable ? "Редактирование отчёта" : "Просмотр отчёта";
+  const ex = examField();
+  const paid = approveMode && ex ? (S.payouts[r.answers?.[ex.id]] || 0) : 0;
+
+  openModal(`
+    <h3>${title}</h3>
+    <div class="modal-sub">#${r.id.slice(0, 5).toUpperCase()} · ${esc(inst ? inst.name + " · " + inst.rank : r.instructorName || "")} · ${fmt(r.submittedAt)} ${statusChip(r.status)}</div>
+    <div class="qa" id="reviewAnswers">${qa}</div>
+    ${approveMode && paid > 0 ? `<div class="hint" style="margin-top:10px">💡 При одобрении инструктору будет зачислено <b style="color:var(--ok)">${fmtMoney(paid)}</b></div>` : ""}
+    ${review ? `<div class="review-box" style="margin-top:14px">
+        <label class="field"><span>Комментарий ${rejectMode ? "(обязателен при отклонении)" : "(необязательно)"}</span>
+        <textarea id="reviewComment" placeholder="Ваш комментарий…">${esc(r.comment || "")}</textarea></label>
+      </div>` : (r.comment && r.status !== "pending" ? `<div class="review-box" style="margin-top:14px">
+        <label class="field"><span>Комментарий проверяющего</span><textarea disabled>${esc(r.comment)}</textarea></label></div>` : "")}
+    <div class="modal-actions">
+      <button class="btn btn-ghost" data-close>Закрыть</button>
+      ${editable ? `<button class="btn btn-primary shine" id="saveEdit">Сохранить изменения</button>` : ""}
+      ${review ? `<button class="btn ${rejectMode ? "btn-bad" : "btn-ok"}" id="doReview">${rejectMode ? "Отклонить" : "Одобрить"}</button>` : ""}
+    </div>`);
+
+  const saveBtn = document.getElementById("saveEdit");
+  if (saveBtn) saveBtn.onclick = async () => {
+    try {
+      await updateDoc(doc(fdb, "reports", r.id), { answers: collectAnswers(document.getElementById("reviewAnswers"), S.form.fields) });
+      closeModal(); toast("Отчёт обновлён", "ok");
+    } catch (ex) { toast(authErrorRu(ex), "bad"); }
+  };
+
+  const doBtn = document.getElementById("doReview");
+  if (doBtn) doBtn.onclick = async () => {
+    const comment = document.getElementById("reviewComment").value.trim();
+    if (rejectMode && !comment) { toast("Укажите причину отклонения", "bad"); return; }
+    doBtn.disabled = true;
+    try {
+      if (rejectMode) {
+        await updateDoc(doc(fdb, "reports", r.id), { status: "rejected", comment, reviewedBy: S.profile.name, reviewedAt: Date.now() });
+        toast("Отчёт отклонён", "bad");
+      } else {
+        await approveReportTx(r, comment, paid);
+        toast(`Отчёт одобрен ✅${paid > 0 ? ` · зачислено +${fmtMoney(paid)}` : ""}`, "ok");
+      }
+      closeModal();
+    } catch (ex) { doBtn.disabled = false; toast(authErrorRu(ex), "bad"); }
+  };
+}
+
+/* Одобрение + начисление выплаты атомарной транзакцией */
+async function approveReportTx(r, comment, paid) {
+  await runTransaction(fdb, async tx => {
+    tx.update(doc(fdb, "reports", r.id), { status: "approved", comment, reviewedBy: S.profile.name, reviewedAt: Date.now() });
+    if (paid > 0) {
+      const bref = doc(fdb, "balances", r.instructorId);
+      const b = await tx.get(bref);
+      tx.set(bref, { amount: (b.exists() ? b.data().amount : 0) + paid });
+      tx.set(doc(fdb, "history", uid()), {
+        userId: r.instructorId, userName: r.instructorName || "",
+        amount: paid, type: "accrual",
+        reason: `Одобрен отчёт #${r.id.slice(0, 5).toUpperCase()}`, at: Date.now(), by: S.profile.name,
+      });
+    }
+  });
+}
+/* ---------- Конструктор форм (как в Google Forms) ---------- */
+let draft = null;
+
+function viewBuilder() {
+  if (!S.form) return `<div class="page-head"><h2 class="grad-text">🧩 Конструктор форм</h2></div>` + noForm();
+  if (!draft) draft = JSON.parse(JSON.stringify(S.form));
+  const f = draft;
+  const fieldCard = (fl, i) => `
+  <div class="fb-field glass" data-i="${i}">
+    <div class="fb-head">
+      <input type="text" data-act="label" value="${esc(fl.label)}" placeholder="Текст вопроса / поля">
+      <select data-act="type">
+        ${FIELD_TYPES.map(t => `<option value="${t.v}" ${fl.type === t.v ? "selected" : ""}>${t.label}</option>`).join("")}
+      </select>
+      <label class="check-row"><input type="checkbox" data-act="req" ${fl.required ? "checked" : ""}> Обязательное</label>
+      <div class="fb-row">
+        <button class="btn btn-ghost" data-act="up" ${i === 0 ? "disabled" : ""}>↑</button>
+        <button class="btn btn-ghost" data-act="down" ${i === f.fields.length - 1 ? "disabled" : ""}>↓</button>
+        <button class="btn btn-bad" data-act="del">✕</button>
+      </div>
+    </div>
+    ${["radio", "checkbox", "select"].includes(fl.type) ? `
+      <div class="grid" style="gap:8px">
+        ${fl.options.map((o, oi) => `<div class="opt-row">
+            <span>${fl.type === "checkbox" ? "☑" : "○"}</span>
+            <input type="text" data-act="opt" data-oi="${oi}" value="${esc(o)}" placeholder="Вариант ${oi + 1}">
+            <button class="btn btn-bad" data-act="optdel" data-oi="${oi}">✕</button>
+          </div>`).join("")}
+        <button class="btn optadd" data-act="optadd">＋ Вариант</button>
+      </div>` : ""}
+  </div>`;
+
+  return `
+  <div class="page-head">
+    <h2 class="grad-text">🧩 Конструктор форм</h2>
+    <div class="fb-toolbar">
+      <button class="btn btn-ghost" id="resetBuilder">Сбросить</button>
+      <button class="btn btn-primary shine" id="saveBuilder">Сохранить форму</button>
+    </div>
+  </div>
+  <div class="glass card form-meta">
+    <label class="field"><span>Название формы</span><input id="fbTitle" value="${esc(f.title)}"></label>
+    <label class="field"><span>Описание</span><textarea id="fbDesc" style="min-height:60px">${esc(f.description)}</textarea></label>
+  </div>
+  <div class="grid" id="fbFields">${f.fields.length ? f.fields.map(fieldCard).join("") : `<div class="glass empty">Полей пока нет — добавьте первое ниже 👇</div>`}</div>
+  <div class="glass card">
+    <b style="display:block;margin-bottom:10px">Добавить поле:</b>
+    <div class="fb-toolbar">
+      ${FIELD_TYPES.map(t => `<button class="btn btn-sm" data-add="${t.v}">＋ ${t.label}</button>`).join("")}
+    </div>
+    <hr class="divider" style="margin:14px 0">
+    <span class="hint">Изменения применяются после нажатия «Сохранить форму» и сразу видны всем сотрудникам. Уже отправленные отчёты сохраняют свои ответы.</span>
+  </div>`;
+}
+
+function bindBuilder() {
+  draft = draft ? draft : JSON.parse(JSON.stringify(S.form));
+  const rerender = () => { renderNav(); renderView(); };
+
+  document.getElementById("fbTitle").oninput = e => draft.title = e.target.value;
+  document.getElementById("fbDesc").oninput = e => draft.description = e.target.value;
+
+  document.getElementById("saveBuilder").onclick = async () => {
+    if (!draft.title.trim()) { toast("Укажите название формы", "bad"); return; }
+    try {
+      await setDoc(doc(fdb, "form", "current"), JSON.parse(JSON.stringify(draft)));
+      draft = null;
+      toast("Форма сохранена ✅", "ok");
+    } catch (ex) { toast(authErrorRu(ex), "bad"); }
+  };
+  document.getElementById("resetBuilder").onclick = () => { draft = JSON.parse(JSON.stringify(S.form)); rerender(); };
+
+  document.querySelectorAll("[data-add]").forEach(b => b.onclick = () => {
+    const t = b.dataset.add;
+    draft.fields.push({ id: uid(), type: t, label: "Новый вопрос", required: false, options: ["radio", "checkbox", "select"].includes(t) ? ["Вариант 1", "Вариант 2"] : [] });
+    rerender();
+  });
+
+  document.querySelectorAll("#fbFields [data-act]").forEach(el => {
+    const i = +el.closest(".fb-field").dataset.i;
+    const fl = draft.fields[i];
+    const act = el.dataset.act;
+    if (act === "label") el.oninput = e => fl.label = e.target.value;
+    if (act === "req") el.onchange = e => fl.required = e.target.checked;
+    if (act === "type") el.onchange = e => { fl.type = e.target.value; if (["radio", "checkbox", "select"].includes(fl.type) && !fl.options.length) fl.options = ["Вариант 1", "Вариант 2"]; rerender(); };
+    if (act === "up") el.onclick = () => { [draft.fields[i - 1], draft.fields[i]] = [draft.fields[i], draft.fields[i - 1]]; rerender(); };
+    if (act === "down") el.onclick = () => { [draft.fields[i + 1], draft.fields[i]] = [draft.fields[i], draft.fields[i + 1]]; rerender(); };
+    if (act === "del") el.onclick = () => { draft.fields.splice(i, 1); rerender(); };
+    if (act === "opt") el.oninput = e => fl.options[+el.dataset.oi] = e.target.value;
+    if (act === "optadd") el.onclick = () => { fl.options.push("Вариант " + (fl.options.length + 1)); rerender(); };
+    if (act === "optdel") el.onclick = () => { fl.options.splice(+el.dataset.oi, 1); rerender(); };
+  });
+}
+/* ---------- Панель пользователей (выдача доступов) ---------- */
+function viewUsers() {
+  return `
+  <div class="page-head"><h2 class="grad-text">👥 Пользователи и доступы</h2></div>
+  <div class="grid grid-2" style="align-items:start">
+    <form class="glass card" id="userForm" style="display:grid;gap:14px">
+      <b>Создать аккаунт</b>
+      <label class="field"><span>Логин</span><input id="uEmail" type="text" placeholder="ivanov" required></label>
+      <label class="field"><span>Пароль (мин. 6 символов)</span><input id="uPass" type="text" placeholder="••••••" required></label>
+      <div class="grid grid-2">
+        <label class="field"><span>Имя (IC)</span><input id="uName" placeholder="Иван Петров" required></label>
+        <label class="field"><span>Звание</span><input id="uRank" placeholder="Instructor" value="Instructor" required></label>
+      </div>
+      ${isDev() ? `<label class="field"><span>Роль</span>
+        <select id="uRole">
+          <option value="instructor">Инструктор</option>
+          <option value="chief">Руководство (звание выше инструктора)</option>
+        </select></label>` : `<input type="hidden" id="uRole" value="instructor">`}
+      <div><span style="font-size:12px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.6px">Выдать доступы</span>
+        <div class="grid" style="gap:8px;margin-top:8px">
+          ${PERMS.map(p => `<label class="check-row"><input type="checkbox" data-perm="${p.key}"> ${p.label}</label>`).join("")}
+        </div>
+      </div>
+      <button class="btn btn-primary btn-block shine" type="submit">Создать аккаунт <span class="arrow">→</span></button>
+      <div id="userError" class="form-error" hidden></div>
+    </form>
+    <div class="glass table-wrap">
+      <table>
+        <thead><tr><th>Сотрудник</th><th>Логин</th><th>Доступы</th><th></th></tr></thead>
+        <tbody>
+          ${S.users.map(u => `<tr>
+            <td>${esc(u.name)}<span class="sub">${esc(u.rank)}</span></td>
+            <td><code style="background:var(--glass-2);padding:2px 8px;border-radius:8px;font-size:12px">${esc(u.email || "—")}</code></td>
+            <td>${u.role === "developer" ? `<span class="chip rank">DEV</span>` : PERMS.filter(p => u.perms?.[p.key]).map(p => `<span class="chip rank" style="margin:2px">${esc(p.label.split(" / ")[0].split(" ")[0])}</span>`).join("") || `<span class="muted" style="font-size:12px">— нет —</span>`}</td>
+            <td>${u.id !== myId() ? `<button class="btn btn-sm btn-bad" data-del-u="${u.id}">✕</button>` : `<span class="muted" style="font-size:12px">это вы</span>`}</td>
+          </tr>`).join("")}
+        </tbody>
+      </table>
+      <div class="hint" style="padding:12px 14px;border-top:1px solid var(--stroke)">Сотрудники с ролью «Руководство» всегда могут одобрять/отклонять отчёты. Разработчик имеет все доступы.</div>
+    </div>
+  </div>`;
+}
+
+function bindUsers() {
+  document.getElementById("userForm").addEventListener("submit", async e => {
+    e.preventDefault();
+    const err = document.getElementById("userError");
+    err.hidden = true;
+    const login = document.getElementById("uEmail").value.trim();
+    const pass = document.getElementById("uPass").value;
+    const name = document.getElementById("uName").value.trim();
+    const rank = document.getElementById("uRank").value.trim() || "Instructor";
+    const role = document.getElementById("uRole").value;
+    const perms = {};
+    document.querySelectorAll("[data-perm]").forEach(c => { if (c.checked) perms[c.dataset.perm] = true; });
+    if (role === "chief") perms.approve = true;
+    try {
+      if (pass.length < 6) throw new Error("Пароль минимум 6 символов.");
+      if (!login) throw new Error("Укажите логин.");
+      if (S.users.some(u => (u.login || "").toLowerCase() === login.toLowerCase())) throw new Error("Такой логин уже занят.");
+      const salt = uid();
+      await setDoc(doc(fdb, "users", uid()), {
+        login, salt, passHash: await hashPass(pass, salt),
+        name, rank, email: login, role, perms,
+      });
+      toast(`Аккаунт «${name}» создан ✅`, "ok");
+    } catch (ex) {
+      err.hidden = false;
+      err.textContent = ex.message || "Не удалось создать аккаунт.";
+    }
+  });
+
+  document.querySelectorAll("[data-del-u]").forEach(b => b.onclick = async () => {
+    const u = S.users.find(x => x.id === b.dataset.delU);
+    if (!u) return;
+    if (u.role === "developer") { toast("Нельзя удалить аккаунт разработчика", "bad"); return; }
+    try {
+      await deleteDoc(doc(fdb, "users", u.id));
+      toast(`Аккаунт «${u.name}» удалён`, "bad");
+    } catch (ex) { toast(authErrorRu(ex), "bad"); }
+  });
+}
+/* ---------- Выплаты и баланс ---------- */
+function viewPayroll() {
+  const manage = can("manage_balance");
+  const setPays = can("set_payouts");
+  const ex = examField();
+
+  const payoutEditor = setPays ? `
+  <div class="glass card" style="display:grid;gap:12px">
+    <b>💰 Стоимость экзаменов</b>
+    <span class="hint">${ex ? "Сумма зачисляется инструктору на баланс автоматически при одобрении отчёта." : "В форме нет поля типа «Один из списка» — добавьте его в конструкторе, чтобы задать выплаты."}</span>
+    ${ex ? ex.options.map(o => `
+      <label class="field"><span>${esc(o)}</span>
+        <input type="number" data-pay="${esc(o)}" value="${S.payouts[o] ?? 0}" min="0" step="100"></label>`).join("") : ""}
+    ${ex ? `<button class="btn btn-primary shine" id="savePayouts">Сохранить выплаты</button>` : ""}
+  </div>` : "";
+
+  const balancesBlock = manage ? `
+  <div class="glass table-wrap">
+    <table>
+      <thead><tr><th>Сотрудник</th><th>Баланс</th><th></th></tr></thead>
+      <tbody>
+        ${S.users.filter(u => u.role !== "developer").map(u => `<tr>
+          <td>${esc(u.name)}<span class="sub">${esc(u.rank)}</span></td>
+          <td style="font-weight:800;color:${balanceOf(u.id) < 0 ? "var(--bad)" : "var(--ok)"}">${fmtMoney(balanceOf(u.id))}</td>
+          <td><button class="btn btn-sm btn-bad" data-deduct="${u.id}">Списать</button></td>
+        </tr>`).join("")}
+      </tbody>
+    </table>
+  </div>` : `
+  <div class="glass stat" style="justify-items:center;text-align:center;padding:26px">
+    <span class="ico">💰</span><b>${fmtMoney(balanceOf(myId()))}</b><span>Ваш баланс</span>
+  </div>`;
+
+  const hist = (manage ? S.history : S.history.filter(h => h.userId === myId())).slice(0, 15);
+  const histRows = hist.map(h => `
+    <tr>
+      <td>${fmt(h.at)}</td>
+      ${manage ? `<td>${esc(h.userName || "—")}</td>` : ""}
+      <td style="font-weight:800;color:${h.amount >= 0 ? "var(--ok)" : "var(--bad)"}">${h.amount >= 0 ? "+" : ""}${fmtMoney(h.amount)}</td>
+      <td>${esc(h.reason || (h.type === "accrual" ? "Одобрен отчёт" : "Списание"))}<span class="sub">кем: ${esc(h.by)}</span></td>
+    </tr>`).join("");
+
+  return `
+  <div class="page-head"><h2 class="grad-text">💰 Выплаты</h2></div>
+  <div class="grid grid-2" style="align-items:start">
+    <div class="grid">
+      ${payoutEditor}
+      ${balancesBlock}
+    </div>
+    <div class="glass table-wrap">
+      ${hist.length ? `<table>
+        <thead><tr><th>Дата</th>${manage ? "<th>Сотрудник</th>" : ""}<th>Сумма</th><th>Основание</th></tr></thead>
+        <tbody>${histRows}</tbody></table>` : `<div class="empty">Операций пока нет 💫</div>`}
+    </div>
+  </div>`;
+}
+
+function bindPayroll() {
+  const saveBtn = document.getElementById("savePayouts");
+  if (saveBtn) saveBtn.onclick = async () => {
+    const values = {};
+    document.querySelectorAll("[data-pay]").forEach(i => { values[i.dataset.pay] = Math.max(0, +i.value || 0); });
+    try {
+      await setDoc(doc(fdb, "payouts", "current"), { values }, { merge: true });
+      toast("Стоимость экзаменов обновлена ✅", "ok");
+    } catch (ex) { toast(authErrorRu(ex), "bad"); }
+  };
+  document.querySelectorAll("[data-deduct]").forEach(b => b.onclick = () => openDeduct(b.dataset.deduct));
+}
+
+function openDeduct(userId) {
+  const u = S.users.find(x => x.id === userId);
+  if (!u) return;
+  openModal(`
+    <h3>Списание с баланса</h3>
+    <div class="modal-sub">${esc(u.name)} · ${esc(u.rank)} · баланс: <b style="color:${balanceOf(u.id) < 0 ? "var(--bad)" : "var(--ok)"}">${fmtMoney(balanceOf(u.id))}</b></div>
+    <div class="review-box">
+      <label class="field"><span>Сумма ($)</span><input type="number" id="deductAmount" min="1" step="100" placeholder="например, 5000"></label>
+      <label class="field"><span>Причина (обязательно)</span><textarea id="deductReason" placeholder="Например: выплачено в игре"></textarea></label>
+    </div>
+    <div class="modal-actions">
+      <button class="btn btn-ghost" data-close>Отмена</button>
+      <button class="btn btn-bad" id="doDeduct">Списать</button>
+    </div>`);
+  document.getElementById("doDeduct").onclick = async () => {
+    const amount = Math.floor(+document.getElementById("deductAmount").value || 0);
+    const reason = document.getElementById("deductReason").value.trim();
+    if (amount <= 0) { toast("Укажите сумму больше нуля", "bad"); return; }
+    if (!reason) { toast("Укажите причину списания", "bad"); return; }
+    try {
+      await runTransaction(fdb, async tx => {
+        const bref = doc(fdb, "balances", u.id);
+        const b = await tx.get(bref);
+        tx.set(bref, { amount: (b.exists() ? b.data().amount : 0) - amount });
+        tx.set(doc(fdb, "history", uid()), {
+          userId: u.id, userName: u.name,
+          amount: -amount, type: "deduct", reason, at: Date.now(), by: S.profile.name,
+        });
+      });
+      closeModal();
+      toast(`Списано ${fmtMoney(amount)} — ${u.name}`, "bad");
+    } catch (ex) { toast(authErrorRu(ex), "bad"); }
+  };
+}
+/* ---------- Инициализация ---------- */
+initSparkles();
+initAuth();
+
+/* Анонимная сессия Firebase нужна только для правил безопасности.
+   Логин/пароль проверяются по коллекции users. */
+waitAnon()
+  .then(() => {
+    const saved = localStorage.getItem(SESSION_KEY);
+    if (saved) S.sessionId = saved;
+    subscribeAll();
+  })
+  .catch(e => {
+    const err = document.getElementById("loginError");
+    err.hidden = false;
+    err.textContent = e?.code === "auth/operation-not-allowed"
+      ? "Firebase: включите Anonymous Sign-in (Security → Authentication → Sign-in method → Anonymous)."
+      : "Firebase: " + (e?.code || e?.message || "не удалось создать сессию. Проверьте конфиг.");
+  });
+
+
+

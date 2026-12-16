@@ -1,0 +1,88 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Безопасные функции: не падают, если документов ещё нет
+    function myUserId() {
+      return exists(/databases/$(database)/documents/uids/$(request.auth.uid))
+        ? get(/databases/$(database)/documents/uids/$(request.auth.uid)).data.userId
+        : null;
+    }
+    function myProfile() {
+      return myUserId() != null && exists(/databases/$(database)/documents/users/$(myUserId()))
+        ? get(/databases/$(database)/documents/users/$(myUserId()))
+        : null;
+    }
+    function isDev() {
+      return myProfile() != null && myProfile().data.role == 'developer';
+    }
+    function has(p) {
+      return myProfile() != null && (myProfile().data.role == 'developer' || myProfile().data.perms[p] == true);
+    }
+
+    // Связка анонимной сессии -> профиль (пишет только сама сессия)
+    match /uids/{anonUid} {
+      allow read, write: if request.auth != null && request.auth.uid == anonUid;
+    }
+
+    // Пользователи и доступы
+    match /users/{uid} {
+      allow read: if request.auth != null;
+      // Разработчик создаёт аккаунты; самостоятельная регистрация — только самый первый
+      // аккаунт (разработчик), пока не установлен маркер инициализации setup/status
+      allow create: if isDev()
+        || (request.auth.uid == uid
+            && myUserId() == null
+            && !exists(/databases/$(database)/documents/users/$(request.auth.uid))
+            && !exists(/databases/$(database)/documents/setup/status)
+            && request.resource.data.role == 'developer');
+      allow update: if isDev();
+      allow delete: if isDev() && uid != myUserId();
+    }
+
+    // Маркер «разработчик уже зарегистрирован» — закрывает публичную регистрацию
+    match /setup/{doc} {
+      allow read: if request.auth != null;
+      allow create, update: if isDev()
+        || (myUserId() == null && request.auth.uid == request.resource.data.developer);
+      allow delete: if isDev();
+    }
+
+    // Конструктор форм
+    match /form/{doc} {
+      allow read:  if request.auth != null;
+      allow write: if has('build_forms');
+    }
+
+    // Стоимость экзаменов
+    match /payouts/{doc} {
+      allow read:  if request.auth != null;
+      allow write: if has('set_payouts');
+    }
+
+    // Отчёты
+    match /reports/{id} {
+      allow read: if request.auth != null
+        && (resource.data.instructorId == myUserId() || has('approve') || has('edit_reports'));
+      allow create: if request.auth != null
+        && request.resource.data.instructorId == myUserId()
+        && request.resource.data.status == 'pending';
+      allow update: if has('edit_reports')
+        || (has('approve') && resource.data.status == 'pending');
+      allow delete: if isDev();
+    }
+
+    // Балансы
+    match /balances/{uid} {
+      allow read:  if request.auth != null;
+      allow write: if has('manage_balance') || has('approve');
+    }
+
+    // Журнал операций (только добавление)
+    match /history/{id} {
+      allow read:  if request.auth != null;
+      allow create: if has('manage_balance') || has('approve');
+      allow update, delete: if false;
+    }
+  }
+}
