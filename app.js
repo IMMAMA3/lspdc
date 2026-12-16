@@ -258,6 +258,7 @@ function renderNav() {
   tabs.push({ id: "reports", label: "🗂 Отчёты" });
   tabs.push({ id: "fill", label: "📝 Отправить отчёт" });
   tabs.push({ id: "payroll", label: "💰 Выплаты" });
+  if (can("approve")) tabs.push({ id: "cadets", label: "🎓 Кадеты" });
   if (can("build_forms")) tabs.push({ id: "builder", label: "🧩 Конструктор форм" });
   // Панель доступов недоступна роли «инструктор», даже если галочка была выдана
   if (can("create_instructors") && !isInst()) tabs.push({ id: "users", label: "👥 Пользователи" });
@@ -275,6 +276,7 @@ function renderView() {
   if (S.view === "reports")  { v.innerHTML = viewReports(); bindReports(); }
   if (S.view === "fill")     { v.innerHTML = viewFill(); bindFill(); }
   if (S.view === "payroll")  { v.innerHTML = viewPayroll(); bindPayroll(); }
+  if (S.view === "cadets")   v.innerHTML = viewCadets();
   if (S.view === "builder")  { v.innerHTML = viewBuilder(); bindBuilder(); }
   if (S.view === "users")    { v.innerHTML = viewUsers(); bindUsers(); }
 }
@@ -721,6 +723,62 @@ function bindUsers() {
     } catch (ex) { toast(authErrorRu(ex), "bad"); }
   });
 }
+/* ---------- Лист кадетов (сводка по сданным экзаменам) ---------- */
+function cadetNameField() {
+  const fields = S.form?.fields || [];
+  return fields.find(f => f.type === "text" && /курсант/i.test(f.label || ""))
+      || fields.find(f => f.type === "text")
+      || fields[0] || null;
+}
+
+function cadetStats() {
+  const ex = examField(), nf = cadetNameField();
+  if (!ex || !nf || !ex.options.length) return null;
+  const rank = s => s === "approved" ? 2 : s === "pending" ? 1 : 0;
+  const map = {};
+  for (const r of S.reports) {
+    const name = (r.answers?.[nf.id] || "").trim();
+    const exam = r.answers?.[ex.id];
+    if (!name || !exam) continue;
+    if (!map[name]) map[name] = {};
+    if (!map[name][exam] || rank(r.status) > rank(map[name][exam])) map[name][exam] = r.status;
+  }
+  return { map, options: ex.options };
+}
+
+function viewCadets() {
+  const st = cadetStats();
+  if (!st) return `<div class="page-head"><h2 class="grad-text">🎓 Кадеты</h2></div>
+    <div class="glass empty">Список кадетов строится по полю «Экзамен» (тип «Один из списка») и полю с именем курсанта в конструкторе 🧩</div>`;
+  const rows = Object.entries(st.map)
+    .sort((a, b) => a[0].localeCompare(b[0], "ru"))
+    .map(([name, exams]) => {
+      const passed = st.options.filter(o => exams[o] === "approved").length;
+      const done = passed === st.options.length;
+      const cells = st.options.map(o => {
+        const s = exams[o];
+        const ico = s === "approved" ? `<span style="color:var(--ok);font-weight:800">✔</span>`
+          : s === "pending" ? `<span style="color:#fbbf24">⏳</span>`
+          : s === "rejected" ? `<span style="color:var(--bad)">✖</span>`
+          : `<span class="muted">—</span>`;
+        return `<td style="text-align:center">${ico}</td>`;
+      }).join("");
+      return `<tr>
+        <td>${esc(name)}</td>${cells}
+        <td>${done ? `<span class="chip approved">🎓 Готов к повышению</span>` : `<span class="chip rank">${passed}/${st.options.length} сдано</span>`}</td>
+      </tr>`;
+    }).join("");
+
+  return `
+  <div class="page-head"><h2 class="grad-text">🎓 Кадеты</h2></div>
+  <div class="glass table-wrap">
+    ${rows ? `<table>
+      <thead><tr><th>Курсант</th>${st.options.map(o => `<th style="text-align:center">${esc(o)}</th>`).join("")}<th>Статус</th></tr></thead>
+      <tbody>${rows}</tbody></table>` : `<div class="empty">Пока нет отчётов по кадетам 🎓</div>`}
+  </div>
+  <div class="glass card hint">Список обновляется автоматически: <span style="color:var(--ok)">✔</span> — экзамен сдан (отчёт одобрен), <span style="color:#fbbf24">⏳</span> — отчёт на рассмотрении, <span style="color:var(--bad)">✖</span> — отклонён, «—» — ещё не сдавал. «Готов к повышению» — сданы все типы экзаменов.</div>`;
+}
+
 /* ---------- Выплаты и баланс ---------- */
 function viewPayroll() {
   const manage = can("manage_balance");
