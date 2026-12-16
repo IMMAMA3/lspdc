@@ -706,7 +706,8 @@ function bindUsers() {
       toast(`Аккаунт «${name}» создан ✅`, "ok");
     } catch (ex) {
       err.hidden = false;
-      err.textContent = ex.message || "Не удалось создать аккаунт.";
+      err.textContent = ex?.message || "Не удалось создать аккаунт.";
+      toast("Аккаунт не создан: " + (ex?.message || "ошибка прав"), "bad");
     }
   });
 
