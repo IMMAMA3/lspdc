@@ -1,0 +1,7 @@
+# Деплой прокси через CLI (альтернатива дашборду Cloudflare):
+#   npm install -g wrangler
+#   wrangler login
+#   wrangler deploy
+name = "lspd-firebase-proxy"
+main = "cloudflare-worker.js"
+compatibility_date = "2024-09-01"
