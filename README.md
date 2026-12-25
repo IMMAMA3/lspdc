@@ -1,70 +1,65 @@
-# LSPD Center — Evolve-RP
+# LSPD Center
 
-Система отчётов инструкторов LSPD: отправка отчётов об экзаменах, одобрение/отклонение,
-конструктор форм, баланс и выплаты. Работает на **Firebase** (Auth + Firestore) — данные
-общие для всех сотрудников и обновляются в реальном времени.
+Внутренний портал LSPD Evolve-RP: Инструкторы отправляют отчёты о принятии
+экзамена, старший состав одобряет или отклоняет их в одном окне.
 
-## Файлы
-| Файл | Назначение |
-|---|---|
-| `index.html` | интерфейс |
-| `styles.css` | стили (стеклянный дизайн) |
-| `app.js` | вся логика (Firebase) |
-| `firebase-config.js` | **сюда вставляется конфиг вашего проекта** |
-| `firestore.rules` | правила безопасности Firestore |
+## Start and check
 
-## Настройка (5 минут)
-1. Зайдите на https://console.firebase.google.com → **Добавить проект**.
-2. В проекте включите:
-   - **Authentication** → Sign-in method → **Anonymous** (Анонимный вход) → Включить.
-   - **Firestore Database** → Create database → выберите регион → старт в *test mode* (правила заменим на свои).
-3. Настройки проекта (шестерёнка) → **Ваши приложения** → иконка `</>` (Web) → зарегистрируйте приложение → скопируйте объект `firebaseConfig`.
-4. Вставьте его в файл `firebase-config.js` вместо `PASTE_...`.
-5. Опубликуйте правила: Firestore → вкладка **Rules** → вставьте содержимое `firestore.rules` → **Publish**.
-6. Запустите сайт локально (см. ниже) и откройте страницу.
-7. **Аккаунт разработчика создаётся один раз** через служебную страницу
-   `http://localhost:8080/setup.html` (на неё нет ссылок с сайта). Если в системе уже есть
-   аккаунты — она покажет, что инициализация выполнена. Дальше регистрация закрыта:
-   **все аккаунты создаёт разработчик** во вкладке «Пользователи» (логин + пароль),
-   а вход выполняется по ним.
-
-## Как устроен вход
-- Firebase Auth используется в режиме **Anonymous** — он лишь даёт безопасную сессию для правил доступа (email не нужен).
-- Логины и пароли сотрудников хранятся в коллекции `users` (пароль — только в виде хэша SHA-256 с индивидуальной солью).
-- Коллекция `uids` связывает анонимную сессию браузера с профилем сотрудника — так правила знают, чьи отчёты чьи.
-
-## Запуск локально
-Модули Firebase не работают при открытии файла двойным кликом (`file://`) — нужен локальный сервер:
-- **Вариант 1:** запустите `start.bat` (откроется сервер на http://localhost:8080), или
-- **Вариант 2:** в VS Code установите расширение *Live Server* → «Open with Live Server», или
-- **Вариант 3:** `npx serve .`
-
-## Публикация на GitHub Pages (бесплатно)
-1. Создайте публичный репозиторий на GitHub (например, `lspd-center`).
-2. Загрузите в **корень** репозитория 4 файла: `index.html`, `styles.css`, `app.js`, `firebase-config.js`
-   (README, start.bat и rules можно тоже — не помешают).
-3. В репозитории: **Settings → Pages → Build and deployment → Source: Deploy from a branch** →
-   Branch: `main`, folder: `/ (root)` → **Save**.
-4. Через 1–2 минуты сайт откроется по адресу `https://ВАШ_НИК.github.io/lspd-center/`.
-5. **Обязательно:** Firebase Console → **Authentication → Settings → Authorized domains → Add domain** →
-   введите `ВАШ_НИК.github.io` (без https). Иначе вход с GitHub Pages может блокироваться.
-6. Перед деплоем убедитесь, что вы зарегистрировали аккаунт разработчика локально —
-   после первой регистрации публичная регистрация автоматически закрывается
-   (маркер в `setup/status`), новые аккаунты создаёт только разработчик в панели.
-
-Файл `firebase-config.js` будет виден всем — это нормально: web-ключ Firebase не является
-секретом, данные защищают правила Firestore (`firestore.rules`), а не скрытие конфига.
-
-## Публикация через Firebase Hosting (альтернатива)
+```sh
+npm install
+npm run dev
+npm run typecheck
+npm run build
+bun test
 ```
-npm install -g firebase-tools
-firebase login
-firebase init hosting      # public-каталог: текущая папка (.), SPA: No
-firebase deploy
-```
-После деплоя добавьте адрес хостинга в Authentication → Settings → Authorized domains (обычно добавляется автоматически).
 
-## Важно
-- **Первый аккаунт = разработчик.** Зарегистрируйте его первым, иначе кто-то другой может это сделать раньше.
-- Удаление аккаунта из панели удаляет его профиль и данные, но не учётную запись Firebase Auth (её можно удалить в консоли Firebase → Authentication).
-- Правила в `firestore.rules` защищают данные, но клиент Firebase — публичный; не публикуйте ключи доступа сверх необходимого и выдавайте доступы осознанно.
+(`bun test` needs Bun installed; everything else runs on plain Node + npm.)
+
+Open the URL printed by Vite. The server binds to `0.0.0.0` for Cloud previews
+and runs the Worker with a local D1 database. On the first visit the app offers
+to create the developer account (`/api/auth/setup`); other accounts are issued
+from the «Доступы» section with a temporary password that must be changed at
+first sign-in.
+
+## How it works
+
+- `src/client/main.tsx` — the app shell: session flow, navigation, data loading.
+- `src/client/AuthScreen.tsx` — sign-in, first-run setup and password change.
+- `src/client/Reports.tsx` — report list, filters, review and editing.
+- `src/client/SubmitReport.tsx` — filling the current exam report form.
+- `src/client/FormBuilder.tsx` — developer-only report form constructor.
+- `src/client/AccessView.tsx` — accounts, permissions, password resets.
+- `src/client/PtdStaff.tsx` — «Состав PTD»: staff list loaded client-side from
+  the public Google Sheet via the Visualization API, with search, rank filter,
+  skeleton loading, error retry and a 5-minute sessionStorage cache.
+- `src/worker/app.ts` — the private API: sessions, reports, form, accounts.
+- `src/worker/auth.ts` — PBKDF2 passwords, session cookies, origin checks.
+- `src/worker/db.ts` — the D1 schema and row mapping.
+- `src/shared/types.ts` — API types shared by browser and server.
+
+Roles: the developer has full access; «Старший состав» can review reports and
+(optionally) edit them or create instructor accounts; instructors submit their
+own reports. All queries bind parameters, mutations require a same-origin
+request and every private route answers `private, no-store`.
+
+## Verify before publishing
+
+`bun test` uses a real local D1 database through Miniflare to verify setup,
+sign-in, forced password change, report isolation between users, permission
+checks, review flow, account management, origin checks and validation. Also
+verify the sign-in, refresh and sign-out flows in a browser after publishing.
+Publishing and real-account checks require the owner's authorization.
+
+## Publish
+
+1. Build with `npm run build` (Vite + Worker bundle, cleaned by `scripts/postbuild.mjs`).
+2. **GitHub Pages (static):** publish the `dist/client/` folder (Settings →
+   Pages, or a `gh-pages` branch / Actions workflow). `base: './'` in
+   `vite.config.ts` keeps asset paths relative. Note that Pages serves only
+   static files: the login/reports API needs the Worker part (below), while the
+   «Состав PTD» tab works anywhere because it loads the public Google Sheet
+   client-side.
+3. **Full app (login, reports):** host the Worker on Cloudflare (`wrangler.jsonc`
+   + `src/worker/` with a D1 `DB` binding) and keep the Pages build as the
+   assets. After provisioning, verify sign-in, the forced temporary-password
+   change and sign-out in a browser, plus two real accounts' isolation.

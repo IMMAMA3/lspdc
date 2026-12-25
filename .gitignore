@@ -1,0 +1,9 @@
+node_modules/
+node_modules.old/
+dist/
+.wrangler/
+.env
+.env.*
+.dev.vars
+!.env.example
+*.log
