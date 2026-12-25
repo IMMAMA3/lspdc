@@ -43,14 +43,14 @@ const FIELD_TYPES = [
 
 /* ---------- Состав PTD (Google Таблица) ---------- */
 const PTD_SHEET_URL = "https://docs.google.com/spreadsheets/d/1iDhco5k9M7qyciV6CwlgwHx-V4OL3dmTYrGCyASusUU/gviz/tq?tqx=out:json&gid=1460797577";
-const PTD_CACHE_KEY = "lspd_ptd_cache_v2";
+const PTD_CACHE_KEY = "lspd_ptd_cache_v3";
 const PTD_CACHE_TTL = 5 * 60 * 1000; // 5 минут
 
 // Иерархия званий PTD (индекс = старшинство; неизвестные звания идут в конец)
 const PTD_RANK_ORDER = [
   "шериф", "полковник", "подполковник", "майор", "капитан",
   "старший лейтенант", "лейтенант", "младший лейтенант",
-  "старший прапорщик", "прапорщик", "старшина",
+  "старший прапорщик", "прапорщик",
   "сержант", "младший сержант", "офицер", "кадет",
 ];
 
@@ -809,8 +809,19 @@ const ptdClean = s => String(s ?? "").replace(/\s+/g, " ").trim();
 const ptdBadNick = v => { const s = ptdClean(v).toLowerCase(); return !s || s === "-" || s === "—" || s === "имя фамилия"; };
 const ptdBadRank = v => { const s = ptdClean(v).toLowerCase(); return !s || s === "-" || s === "—" || s === "звание"; };
 
+// Ячейка выговоров/предупреждений: "0 / 3" — нейтрально, больше нуля — бейдж (оранжевый, при максимуме — красный)
+function ptdDiscipCell(v) {
+  const n = parseInt(String(v), 10);
+  if (!n || isNaN(n)) return `<td class="muted">${esc(v)}</td>`;
+  const max = parseInt(String(v).split("/")[1], 10);
+  const cls = !isNaN(max) && n >= max ? "rejected" : "pending";
+  return `<td><span class="chip ${cls}">${esc(v)}</span></td>`;
+}
+
 // Загрузка состава из открытой Google Таблицы (Google Visualization API — без проблем с CORS)
 async function fetchPtdStaff(force = false) {
+  // Чистим кэши прошлых версий (устаревшие структура/лист)
+  try { sessionStorage.removeItem("lspd_ptd_cache_v1"); sessionStorage.removeItem("lspd_ptd_cache_v2"); } catch { }
   if (!force) {
     try {
       const raw = sessionStorage.getItem(PTD_CACHE_KEY);
@@ -834,14 +845,16 @@ async function fetchPtdStaff(force = false) {
     const rows = (json.table?.rows || []).map(r => {
       const c = r.c || [];
       return {
-        nick: ptdClean(c[2]?.v),                                  // C — Никнейм
-        rank: ptdClean(c[4]?.v),                                  // E — Звание
-        pos:  ptdClean(c[5]?.v) || "—",                           // F — Должность
-        date: c[7] ? ptdClean(c[7].f ?? c[7].v ?? "") : "",       // H — дата повышения (форматированная)
+        nick: ptdClean(c[2]?.v),                                     // C  — Никнейм
+        rank: ptdClean(c[4]?.v),                                     // E  — Звание
+        pos:  ptdClean(c[6]?.v) || "—",                              // G  — Должность
+        term: c[9]  ? ptdClean(c[9].f  ?? c[9].v  ?? "") : "",       // J  — Срок повышения (форматированная дата)
+        repr: c[25] ? ptdClean(c[25].f ?? c[25].v ?? "") : "",       // Z  — Выговоры ("0 / 3")
+        warn: c[26] ? ptdClean(c[26].f ?? c[26].v ?? "") : "",       // AA — Предупреждения ("0 / 3")
       };
     })
-    .filter(p => !ptdBadNick(p.nick) && !ptdBadRank(p.rank))      // шапки, объединённые заголовки, пустые слоты
-    .map(p => ({ nick: p.nick, rank: p.rank, pos: p.pos, date: p.date || "—" }))
+    .filter(p => !ptdBadNick(p.nick) && !ptdBadRank(p.rank))         // шапки, объединённые заголовки, пустые слоты
+    .map(p => ({ nick: p.nick, rank: p.rank, pos: p.pos, term: p.term || "—", repr: p.repr || "0 / 3", warn: p.warn || "0 / 3" }))
     // Сортировка: от старшего звания к младшему, внутри звания — по никнейму (А→Я)
     .sort((a, b) => {
       const ra = PTD_RANK_ORDER.indexOf(a.rank.toLowerCase().trim());
@@ -865,12 +878,12 @@ function viewPtd() {
     <span class="chip rank" id="ptdCount"></span>
   </div>
   <div class="glass card">
-    <div class="fb-toolbar" style="align-items:stretch">
+    <div class="fb-toolbar" style="align-items:flex-end">
       <label class="field" style="flex:2;min-width:220px;margin:0"><span>Поиск по никнейму</span>
         <input id="ptdSearch" type="text" placeholder="Начните вводить ник…"></label>
       <label class="field" style="flex:1;min-width:180px;margin:0"><span>Звание</span>
         <select id="ptdRank"><option value="">Все звания</option></select></label>
-      <button class="btn" id="ptdRefresh" title="Обновить данные из таблицы">⟳ Обновить</button>
+      <button class="btn" id="ptdRefresh" title="Обновить данные из таблицы" style="height:42px;margin:0">⟳ Обновить</button>
     </div>
   </div>
   <div id="ptdBody"></div>`;
@@ -904,7 +917,7 @@ function renderPtdBody() {
     if (head) head.textContent = "загрузка…";
     box.innerHTML = `<div class="glass table-wrap">${
       Array.from({ length: 6 }).map(() =>
-        `<div class="skel-row"><span class="skel"></span><span class="skel" style="max-width:150px"></span><span class="skel" style="max-width:170px"></span><span class="skel" style="max-width:160px"></span></div>`
+        `<div class="skel-row"><span class="skel"></span><span class="skel" style="max-width:140px"></span><span class="skel" style="max-width:160px"></span><span class="skel" style="max-width:120px"></span><span class="skel" style="max-width:80px"></span><span class="skel" style="max-width:110px"></span></div>`
       ).join("")}</div>`;
     return;
   }
@@ -932,12 +945,14 @@ function renderPtdBody() {
 
   box.innerHTML = `<div class="glass table-wrap">${
     list.length ? `<table>
-      <thead><tr><th>Никнейм</th><th>Звание</th><th>Должность</th><th>Дата повышения</th></tr></thead>
+      <thead><tr><th>Никнейм</th><th>Звание</th><th>Должность</th><th>Срок повышения</th><th>Выговоры</th><th>Предупреждения</th></tr></thead>
       <tbody>${list.map(r => `<tr>
         <td><b>${esc(r.nick)}</b></td>
         <td><span class="chip rank">${esc(r.rank)}</span></td>
         <td>${esc(r.pos)}</td>
-        <td class="muted">${esc(r.date)}</td>
+        <td class="muted">${esc(r.term)}</td>
+        ${ptdDiscipCell(r.repr)}
+        ${ptdDiscipCell(r.warn)}
       </tr>`).join("")}</tbody></table>`
     : `<div class="empty">${S.ptd.rows.length ? "Ничего не найдено — измените поиск или фильтр 🔍" : "Список состава пока пуст"}</div>`}</div>
   <div class="glass card hint">Данные подгружаются из Google Таблицы, отсортированы от старшего звания к младшему и кэшируются на 5 минут. Обновить вручную — кнопка «⟳ Обновить».</div>`;
