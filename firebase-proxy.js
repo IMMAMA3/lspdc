@@ -99,15 +99,42 @@ function toFallbackUrl(rawUrl) {
   }
 }
 
-/* ---------- Перехват fetch (с запасным прокси при сбое основного) ---------- */
+/* ---------- Перехват fetch (ретраи + запасной прокси при сбое основного) ---------- */
 const nativeFetch = typeof globalThis.fetch === "function" ? globalThis.fetch.bind(globalThis) : null;
+
+// Медленный мобильный интернет / холодный старт Edge-функции: до 2 повторов с паузой 800 мс
+const NET_RETRY_PAUSE = 800;
+const NET_RETRY_MAX = 2;
+const sleepMs = ms => new Promise(r => setTimeout(r, ms));
+const isColdStartStatus = r => r && (r.status === 502 || r.status === 503 || r.status === 504);
+
+/**
+ * Один запрос с ретраями: сетевой сбой или 502/503/504 (холодный старт Vercel)
+ * → повтор до NET_RETRY_MAX раз. Повторы безопасны только для строковых тел
+ * (после первой попытки потоковое тело повторно использовать нельзя).
+ */
+async function fetchOnce(url, init, attempts = NET_RETRY_MAX) {
+  const canRetry = !init?.body || typeof init.body === "string";
+  let lastErr = null;
+  for (let i = 0; i <= attempts; i++) {
+    try {
+      const resp = await nativeFetch(url, init);
+      if (isColdStartStatus(resp) && canRetry && i < attempts) { await sleepMs(NET_RETRY_PAUSE); continue; }
+      return resp;
+    } catch (e) {
+      lastErr = e;
+      if (canRetry && i < attempts) await sleepMs(NET_RETRY_PAUSE);
+    }
+  }
+  throw lastErr || new Error("network error");
+}
 
 async function fetchWithFallback(primaryUrl, fallbackUrl, init) {
   try {
-    return await nativeFetch(primaryUrl, init);
+    return await fetchOnce(primaryUrl, init);
   } catch (e) {
     if (!fallbackUrl) throw e;
-    return await nativeFetch(fallbackUrl, init);
+    return await fetchOnce(fallbackUrl, init);
   }
 }
 

@@ -73,6 +73,7 @@ const S = {
   profile: null,   // документ users/{id} текущего пользователя
   sessionId: localStorage.getItem(SESSION_KEY) || null, // читается синхронно при инициализации — мгновенный вход без мелькания логина
   users: [], form: null, payouts: {}, reports: [], balances: {}, history: [],
+  reportsLoaded: false, // список отчётов получен с сервера (до этого на дашборде — кеш-зеркало)
   integrations: {},
   ptd: { rows: [], status: "idle", error: null, loadedAt: 0 }, // состав PTD (кэш Google Таблицы)
   logs: { rows: [], status: "idle", error: null, loadedAt: 0, page: 1 }, // живой журнал LSPD (прокси Saint-Louis)
@@ -170,7 +171,9 @@ function initAuth() {
   form.onsubmit = async e => {
     e.preventDefault();
     err.hidden = true;
+    const original = submit.innerHTML;
     submit.disabled = true;
+    submit.innerHTML = "⏳ Вход...";
     try {
       const anonUser = await waitAnon();
       const login = document.getElementById("loginLogin").value.trim();
@@ -182,15 +185,19 @@ function initAuth() {
       const data = hit.data();
       if (data.passHash !== await hashPass(pass, data.salt || "")) throw new Error("Неверный логин или пароль.");
       await setDoc(doc(fdb, "uids", anonUser.uid), { userId: hit.id });
+      // Сессия записывается гарантированно и синхронно — мгновенный вход в кабинет
       localStorage.setItem(SESSION_KEY, hit.id);
       S.sessionId = hit.id;
       S.profile = { id: hit.id, ...data };
+      toast(`Добро пожаловать, ${data.name}!`, "ok");
       enterApp();
     } catch (ex) {
       err.hidden = false;
       err.textContent = ex?.message || "Ошибка входа.";
+      toast(ex?.code ? authErrorRu(ex) : (ex?.message || "Ошибка входа."), "bad");
     }
     submit.disabled = false;
+    submit.innerHTML = original;
   };
 }
 
@@ -201,15 +208,24 @@ function doLogout() {
   showAuth();
 }
 
-/* Гарантирует анонимную сессию Firebase (нужна для правил безопасности) */
+/* Гарантирует анонимную сессию Firebase (нужна для правил безопасности).
+   На мобильном интернете первый запрос может упасть — до 2 ретраев с паузой 800 мс. */
 function waitAnon() {
-  return new Promise((resolve, reject) => {
+  const attempt = () => new Promise((resolve, reject) => {
     if (auth.currentUser) { resolve(auth.currentUser); return; }
     const unsub = onAuthStateChanged(auth, u => {
       if (u) { unsub(); resolve(u); }
     });
     signInAnonymously(auth).catch(e => { unsub(); reject(e); });
   });
+  return (async () => {
+    let lastErr = null;
+    for (let i = 0; i <= 2; i++) {
+      try { return await attempt(); }
+      catch (e) { lastErr = e; if (i < 2) await new Promise(r => setTimeout(r, 800)); }
+    }
+    throw lastErr;
+  })();
 }
 
 function showAuth() {
@@ -306,6 +322,8 @@ function subscribeAll() {
 
   subs.push(onSnapshot(query(collection(fdb, "reports"), orderBy("submittedAt", "desc")), ds => {
     S.reports = ds.docs.map(d => ({ id: d.id, ...d.data() }));
+    S.reportsLoaded = true;
+    saveReportsMirror(); // актуальные счётчики — в localStorage
     if (S.inApp) renderView();
   }));
 
@@ -359,8 +377,48 @@ const statusChip = s => `<span class="chip ${s}">● ${STATUS_RU[s] || s}</span>
 const noForm = () => `<div class="glass empty">Форма ещё не настроена — разработчик задаст поля в конструкторе 🧩</div>`;
 
 /* ---------- Обзор ---------- */
+// Зеркало счётчиков отчётов в localStorage: показывает актуальные числа сразу после
+// открытия дашборда на мобильном интернете, пока onSnapshot(getDocs) ещё не ответил.
+const REPORTS_MIRROR_KEY = "lspd_reports_mirror_v1";
+const myReportList = () => {
+  if (can("approve")) return S.reports;
+  const myIdStr = String(myId() || "");
+  const myName = String(S.profile?.name || "").trim();
+  return S.reports.filter(r =>
+    String(r.instructorId || "") === myIdStr ||
+    (!r.instructorId && myName && String(r.instructorName || "").trim() === myName));
+};
+
+function saveReportsMirror() {
+  if (!S.profile) return;
+  const list = myReportList();
+  try {
+    const m = JSON.parse(localStorage.getItem(REPORTS_MIRROR_KEY) || "{}");
+    m[S.profile.id] = {
+      total: list.length,
+      pending: list.filter(r => r.status === "pending").length,
+      approved: list.filter(r => r.status === "approved").length,
+      rejected: list.filter(r => r.status === "rejected").length,
+      at: Date.now(),
+    };
+    localStorage.setItem(REPORTS_MIRROR_KEY, JSON.stringify(m));
+  } catch { /* хранилище недоступно — не критично */ }
+}
+
+function readReportsMirror() {
+  try {
+    const m = JSON.parse(localStorage.getItem(REPORTS_MIRROR_KEY) || "{}");
+    return m[myId()] || null;
+  } catch { return null; }
+}
+
 function reportStats() {
-  const list = can("approve") ? S.reports : S.reports.filter(r => r.instructorId === myId());
+  const list = myReportList();
+  if (!S.reportsLoaded) {
+    // Список ещё едет по сети — показываем сохранённые значения вместо «0 отчётов»
+    const m = readReportsMirror();
+    return m || { total: list.length, pending: 0, approved: 0, rejected: 0 };
+  }
   return {
     total: list.length,
     pending: list.filter(r => r.status === "pending").length,
@@ -378,7 +436,7 @@ function viewDash() {
     <span class="chip rank">${esc(S.profile.rank)}</span>
   </div>
   <div class="grid grid-3">
-    <div class="glass stat"><span class="ico">🗂</span><b>${s.total}</b><span>${scope}</span></div>
+    <div class="glass stat"><span class="ico">🗂</span><b>${s.total}</b><span>${scope}${S.reportsLoaded ? "" : " <span class='muted' style='font-size:11px'>(по кешу)</span>"}</span></div>
     <div class="glass stat"><span class="ico">⏳</span><b>${s.pending}</b><span>На рассмотрении</span></div>
     <div class="glass stat"><span class="ico">✅</span><b>${s.approved}</b><span>Одобрено</span></div>
     <div class="glass stat"><span class="ico">❌</span><b>${s.rejected}</b><span>Отклонено</span></div>
@@ -401,7 +459,7 @@ function bindDash() {
 
 /* ---------- Отчёты ---------- */
 function visibleReports() {
-  return can("approve") ? S.reports : S.reports.filter(r => r.instructorId === myId());
+  return myReportList();
 }
 
 function viewReports() {
@@ -501,6 +559,7 @@ function bindFill() {
   document.getElementById("fillForm").addEventListener("submit", async e => {
     e.preventDefault();
     const err = document.getElementById("fillError");
+    const submit = e.target.querySelector('button[type="submit"]');
     const answers = collectAnswers(e.target, S.form.fields);
     const missing = S.form.fields.filter(f => {
       if (!f.required) return false;
@@ -512,15 +571,28 @@ function bindFill() {
       err.textContent = "Заполните обязательные поля: " + missing.map(f => f.label).join(", ");
       return;
     }
+    const original = submit.innerHTML;
+    submit.disabled = true;
+    submit.innerHTML = "⏳ Отправка...";
     try {
       await addDoc(collection(fdb, "reports"), {
         instructorId: myId(), instructorName: S.profile.name,
         answers, status: "pending", submittedAt: Date.now(),
         reviewedBy: null, reviewedAt: null, comment: "",
       });
+      // Принудительный рефетч с сервера (не из локального кеша SDK) — счётчики
+      // и «Мои отчёты» обновляются мгновенно, даже если onSnapshot задержался
+      try {
+        const snap = await getDocs(query(collection(fdb, "reports"), orderBy("submittedAt", "desc")));
+        S.reports = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+        S.reportsLoaded = true;
+        saveReportsMirror();
+      } catch { /* onSnapshot-подписка догонит позже — не блокируем пользователя */ }
       toast("Отчёт отправлен на рассмотрение!", "ok");
       S.view = "reports"; renderNav(); renderView();
     } catch (ex) { toast(authErrorRu(ex), "bad"); }
+    submit.disabled = false;
+    submit.innerHTML = original;
   });
 }
 /* ---------- Просмотр / одобрение / отклонение / редактирование ---------- */
@@ -769,6 +841,10 @@ function bindUsers() {
     const perms = {};
     document.querySelectorAll("[data-perm]").forEach(c => { if (c.checked) perms[c.dataset.perm] = true; });
     if (role === "chief") perms.approve = true;
+    const submit = e.target.querySelector('button[type="submit"]');
+    const original = submit.innerHTML;
+    submit.disabled = true;
+    submit.innerHTML = "⏳ Регистрация...";
     try {
       if (pass.length < 6) throw new Error("Пароль минимум 6 символов.");
       if (!login) throw new Error("Укажите логин.");
@@ -779,11 +855,20 @@ function bindUsers() {
         name, rank, email: login, role, perms,
       });
       toast(`Аккаунт «${name}» создан ✅`, "ok");
+      // Мгновенно обновляем локальный список, чтобы новый аккаунт был виден без ожидания снапшота
+      try {
+        const snap = await getDocs(collection(fdb, "users"));
+        S.users = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+        if (S.inApp) renderView();
+      } catch { /* onSnapshot обновит список позже */ }
+      e.target.reset();
     } catch (ex) {
       err.hidden = false;
       err.textContent = ex?.message || "Не удалось создать аккаунт.";
-      toast("Аккаунт не создан: " + (ex?.message || "ошибка прав"), "bad");
+      toast(ex?.code ? authErrorRu(ex) : (ex?.message || "Не удалось создать аккаунт."), "bad");
     }
+    submit.disabled = false;
+    submit.innerHTML = original;
   });
 
   document.querySelectorAll("[data-del-u]").forEach(b => b.onclick = async () => {

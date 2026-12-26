@@ -295,4 +295,28 @@ td .sub{display:block;font-size:11.5px;color:var(--muted)}
   .user-meta{display:none}
 }
 
+/* ---------- Мобильный адаптив (360–430px): аудит форм, кнопок, таблиц ---------- */
+@media(max-width:520px){
+  .content{padding:14px 10px}
+  .page-head h2{font-size:19px}
+  /* Формы: всегда одна колонка, поля не обрезаются */
+  .grid-2{grid-template-columns:1fr}
+  .grid-3{grid-template-columns:repeat(auto-fit,minmax(150px,1fr))}
+  /* Достаточные зоны нажатия */
+  .btn{min-height:44px}
+  .btn.btn-sm{min-height:38px;padding:8px 12px}
+  .tab{padding:10px 12px}
+  /* Таблицы: горизонтальный скролл без наложений */
+  .table-wrap{margin:0;-webkit-overflow-scrolling:touch}
+  /* Модалки: компактнее, кнопки не обрезаются */
+  .modal{padding:16px;max-height:92vh}
+  .modal-actions{flex-wrap:wrap}
+  .modal-actions .btn{flex:1 1 100%}
+  /* Тулбары и статы переносятся аккуратно */
+  .fb-toolbar{gap:8px}
+  .fb-toolbar .btn{flex:1 1 auto;min-width:120px}
+  .stat b{font-size:24px}
+  .stat{padding:16px}
+}
+
 
