@@ -63,7 +63,12 @@
         <div class="avatar" id="uiUserAvatar"></div>
         <button class="btn btn-ghost btn-icon" id="btnLogout" title="Выйти">⏻</button>
       </div>
+      <button class="btn btn-ghost btn-icon" id="btnBurger" title="Меню" aria-label="Открыть меню">☰</button>
     </header>
+
+    <!-- Мобильная навигация (выдвижное меню, видно только на телефонах) -->
+    <div id="drawerOverlay" class="drawer-overlay"></div>
+    <nav id="mobileNav" class="drawer glass" aria-label="Мобильное меню"></nav>
     <main class="content" id="views"></main>
   </section>
 

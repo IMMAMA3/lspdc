@@ -395,6 +395,35 @@ function renderNav() {
   const nav = document.getElementById("navTabs");
   nav.innerHTML = tabs.map(t => `<button class="tab ${t.id === S.view ? "active" : ""}" data-view="${t.id}">${t.label}</button>`).join("");
   nav.querySelectorAll(".tab").forEach(b => b.onclick = () => { S.view = b.dataset.view; renderNav(); renderView(); });
+
+  // Мобильное меню (плитки в выдвижной панели) — рендерим тот же список вкладок
+  const mnav = document.getElementById("mobileNav");
+  if (mnav) {
+    mnav.innerHTML = tabs.map(t =>
+      `<button class="m-tile ${t.id === S.view ? "active" : ""}" data-view="${t.id}">${t.label}</button>`).join("");
+    mnav.querySelectorAll(".m-tile").forEach(b => b.onclick = () => {
+      closeMobileNav();
+      S.view = b.dataset.view; renderNav(); renderView();
+    });
+  }
+}
+
+/* ---------- Мобильная навигация (бургер / выдвижная панель) ---------- */
+function toggleMobileNav() {
+  const d = document.getElementById("mobileNav");
+  const ov = document.getElementById("drawerOverlay");
+  if (!d) return;
+  const open = d.classList.toggle("open");
+  if (ov) ov.classList.toggle("show", open);
+  const burger = document.getElementById("btnBurger");
+  if (burger) burger.textContent = open ? "✕" : "☰";
+}
+
+function closeMobileNav() {
+  document.getElementById("mobileNav")?.classList.remove("open");
+  document.getElementById("drawerOverlay")?.classList.remove("show");
+  const burger = document.getElementById("btnBurger");
+  if (burger) burger.textContent = "☰";
 }
 
 function renderView() {
@@ -533,10 +562,10 @@ function viewReports() {
     const f0 = S.form?.fields?.[0];
     const firstVal = f0 ? String(r.answers?.[f0.id] ?? "—") : "—";
     return `<tr>
-      <td>#${r.id.slice(0, 5).toUpperCase()}<span class="sub">${fmt(r.submittedAt)}</span></td>
-      <td>${esc(inst ? inst.name : r.instructorName || "—")}<span class="sub">${esc(inst ? inst.rank : "")}</span></td>
-      <td>${esc(firstVal.length > 24 ? firstVal.slice(0, 24) + "…" : firstVal)}</td>
-      <td>${statusChip(r.status)}</td>
+      <td data-l="Отчёт">#${r.id.slice(0, 5).toUpperCase()}<span class="sub">${fmt(r.submittedAt)}</span></td>
+      <td data-l="Инструктор">${esc(inst ? inst.name : r.instructorName || "—")}<span class="sub">${esc(inst ? inst.rank : "")}</span></td>
+      <td data-l="Курсант">${esc(firstVal.length > 24 ? firstVal.slice(0, 24) + "…" : firstVal)}</td>
+      <td data-l="Статус">${statusChip(r.status)}</td>
       <td><div class="fb-toolbar">
         <button class="btn btn-sm" data-view-r="${r.id}">Просмотр</button>
         ${can("edit_reports") && !(isMyReport(r) && isInst()) ? `<button class="btn btn-sm" data-edit-r="${r.id}">✏️</button>` : ""}
@@ -553,7 +582,7 @@ function viewReports() {
   return `
   <div class="page-head"><h2 class="grad-text">${can("approve") ? "Все отчёты" : "Мои отчёты"}</h2></div>
   <div class="tabs" style="justify-content:flex-start">${filters}</div>
-  <div class="glass table-wrap">
+  <div class="glass table-wrap cardify">
     ${filtered.length ? `<table>
       <thead><tr><th>Отчёт</th><th>Инструктор</th><th>Курсант</th><th>Статус</th><th>Действия</th></tr></thead>
       <tbody>${rows}</tbody></table>` : `<div class="empty">Пока нет отчётов 🗂</div>`}
@@ -873,14 +902,14 @@ function viewUsers() {
       <button class="btn btn-primary btn-block shine" type="submit">Создать аккаунт <span class="arrow">→</span></button>
       <div id="userError" class="form-error" hidden></div>
     </form>
-    <div class="glass table-wrap">
+    <div class="glass table-wrap cardify">
       <table>
         <thead><tr><th>Сотрудник</th><th>Логин</th><th>Доступы</th><th></th></tr></thead>
         <tbody>
           ${S.users.map(u => `<tr>
-            <td>${esc(u.name)}<span class="sub">${esc(u.rank)}</span></td>
-            <td><code style="background:var(--glass-2);padding:2px 8px;border-radius:8px;font-size:12px">${esc(u.email || "—")}</code></td>
-            <td>${u.role === "developer" ? `<span class="chip rank">DEV</span>` : PERMS.filter(p => u.perms?.[p.key]).map(p => `<span class="chip rank" style="margin:2px">${esc(p.label.split(" / ")[0].split(" ")[0])}</span>`).join("") || `<span class="muted" style="font-size:12px">— нет —</span>`}</td>
+            <td data-l="Сотрудник">${esc(u.name)}<span class="sub">${esc(u.rank)}</span></td>
+            <td data-l="Логин"><code style="background:var(--glass-2);padding:2px 8px;border-radius:8px;font-size:12px">${esc(u.email || "—")}</code></td>
+            <td data-l="Доступы">${u.role === "developer" ? `<span class="chip rank">DEV</span>` : PERMS.filter(p => u.perms?.[p.key]).map(p => `<span class="chip rank" style="margin:2px">${esc(p.label.split(" / ")[0].split(" ")[0])}</span>`).join("") || `<span class="muted" style="font-size:12px">— нет —</span>`}</td>
             <td>${u.id !== myId() ? `<button class="btn btn-sm btn-bad" data-del-u="${u.id}">✕</button>` : `<span class="muted" style="font-size:12px">это вы</span>`}</td>
           </tr>`).join("")}
         </tbody>
@@ -1005,12 +1034,12 @@ const ptdBadNick = v => { const s = ptdClean(v).toLowerCase(); return !s || s ==
 const ptdBadRank = v => { const s = ptdClean(v).toLowerCase(); return !s || s === "-" || s === "—" || s === "звание"; };
 
 // Ячейка выговоров/предупреждений: "0 / 3" — нейтрально, больше нуля — бейдж (оранжевый, при максимуме — красный)
-function ptdDiscipCell(v) {
+function ptdDiscipCell(v, label = "") {
   const n = parseInt(String(v), 10);
-  if (!n || isNaN(n)) return `<td class="muted">${esc(v)}</td>`;
+  if (!n || isNaN(n)) return `<td data-l="${label}" class="muted">${esc(v)}</td>`;
   const max = parseInt(String(v).split("/")[1], 10);
   const cls = !isNaN(max) && n >= max ? "rejected" : "pending";
-  return `<td><span class="chip ${cls}">${esc(v)}</span></td>`;
+  return `<td data-l="${label}"><span class="chip ${cls}">${esc(v)}</span></td>`;
 }
 
 // Загрузка состава из открытой Google Таблицы (Google Visualization API — без проблем с CORS)
@@ -1073,12 +1102,12 @@ function viewPtd() {
     <span class="chip rank" id="ptdCount"></span>
   </div>
   <div class="glass card">
-    <div class="fb-toolbar" style="align-items:flex-end">
+    <div class="fb-toolbar">
       <label class="field" style="flex:2;min-width:220px;margin:0"><span>Поиск по никнейму</span>
         <input id="ptdSearch" type="text" placeholder="Начните вводить ник…"></label>
       <label class="field" style="flex:1;min-width:180px;margin:0"><span>Звание</span>
         <select id="ptdRank"><option value="">Все звания</option></select></label>
-      <button class="btn" id="ptdRefresh" title="Обновить данные из таблицы" style="height:42px;margin:0">⟳ Обновить</button>
+      <button class="btn" id="ptdRefresh" title="Обновить данные из таблицы">⟳ Обновить</button>
     </div>
   </div>
   <div id="ptdBody"></div>`;
@@ -1138,16 +1167,16 @@ function renderPtdBody() {
     ? `${S.ptd.rows.length} чел.`
     : `${list.length} из ${S.ptd.rows.length}`;
 
-  box.innerHTML = `<div class="glass table-wrap">${
+  box.innerHTML = `<div class="glass table-wrap cardify">${
     list.length ? `<table>
       <thead><tr><th>Никнейм</th><th>Звание</th><th>Должность</th><th>Срок повышения</th><th>Выговоры</th><th>Предупреждения</th></tr></thead>
       <tbody>${list.map(r => `<tr>
-        <td><b>${esc(r.nick)}</b></td>
-        <td><span class="chip rank">${esc(r.rank)}</span></td>
-        <td>${esc(r.pos)}</td>
-        <td class="muted">${esc(r.term)}</td>
-        ${ptdDiscipCell(r.repr)}
-        ${ptdDiscipCell(r.warn)}
+        <td data-l="Никнейм"><b>${esc(r.nick)}</b></td>
+        <td data-l="Звание"><span class="chip rank">${esc(r.rank)}</span></td>
+        <td data-l="Должность">${esc(r.pos)}</td>
+        <td data-l="Срок повышения" class="muted">${esc(r.term)}</td>
+        ${ptdDiscipCell(r.repr, "Выговоры")}
+        ${ptdDiscipCell(r.warn, "Предупреждения")}
       </tr>`).join("")}</tbody></table>`
     : `<div class="empty">${S.ptd.rows.length ? "Ничего не найдено — измените поиск или фильтр 🔍" : "Список состава пока пуст"}</div>`}</div>
   <div class="glass card hint">Данные подгружаются из Google Таблицы, отсортированы от старшего звания к младшему и кэшируются на 5 минут. Обновить вручную — кнопка «⟳ Обновить».</div>`;
@@ -1232,7 +1261,7 @@ function viewLogs() {
     <span class="chip rank" id="logsCount"></span>
   </div>
   <div class="glass card">
-    <div class="fb-toolbar" style="align-items:flex-end">
+    <div class="fb-toolbar">
       <label class="field" style="flex:2;min-width:220px;margin:0"><span>Поиск по нику</span>
         <input id="logsSearch" type="text" placeholder="Инициатор или сотрудник…"></label>
       <label class="field" style="flex:1;min-width:190px;margin:0"><span>Тип действия</span>
@@ -1242,7 +1271,7 @@ function viewLogs() {
           <option value="invite">Принятие</option>
           <option value="fire">Увольнение</option>
         </select></label>
-      <button class="btn" id="logsRefresh" title="Запросить свежие данные с сервера" style="height:42px;margin:0">⟳ Обновить</button>
+      <button class="btn" id="logsRefresh" title="Запросить свежие данные с сервера">⟳ Обновить</button>
     </div>
   </div>
   <div id="logsBody"></div>`;
@@ -1302,16 +1331,16 @@ function renderLogsBody() {
   const start = (S.logs.page - 1) * LOGS_PAGE_SIZE;
   const shown = list.slice(start, start + LOGS_PAGE_SIZE);
 
-  box.innerHTML = `<div class="glass table-wrap">${
+  box.innerHTML = `<div class="glass table-wrap cardify">${
     shown.length ? `<table>
       <thead><tr><th>Дата</th><th>Инициатор</th><th>Сотрудник</th><th>Действие</th><th>Изменение ранга</th><th>Причина</th></tr></thead>
       <tbody>${shown.map(r => `<tr>
-        <td class="muted" style="white-space:nowrap">${esc(r.date)}</td>
-        <td><b>${esc(r.who)}</b></td>
-        <td><b>${esc(r.whom)}</b></td>
-        <td>${logActionChip(r.act)}</td>
-        <td>${logRankCell(r.oldR, r.newR)}</td>
-        <td class="muted">${esc(r.why || "—")}</td>
+        <td data-l="Дата" class="muted" style="white-space:nowrap">${esc(r.date)}</td>
+        <td data-l="Инициатор"><b>${esc(r.who)}</b></td>
+        <td data-l="Сотрудник"><b>${esc(r.whom)}</b></td>
+        <td data-l="Действие">${logActionChip(r.act)}</td>
+        <td data-l="Изменение ранга">${logRankCell(r.oldR, r.newR)}</td>
+        <td data-l="Причина" class="muted">${esc(r.why || "—")}</td>
       </tr>`).join("")}</tbody></table>`
     : `<div class="empty">${S.logs.rows.length ? "Ничего не найдено — измените поиск или фильтр 🔍" : "Журнал пока пуст"}</div>`}</div>
   ${pages > 1 || list.length !== S.logs.rows.length ? `<div class="glass card" style="display:flex;gap:10px;align-items:center;justify-content:center;flex-wrap:wrap">
@@ -1345,13 +1374,13 @@ function viewPayroll() {
   </div>` : "";
 
   const balancesBlock = manage ? `
-  <div class="glass table-wrap">
+  <div class="glass table-wrap cardify">
     <table>
       <thead><tr><th>Сотрудник</th><th>Баланс</th><th></th></tr></thead>
       <tbody>
         ${S.users.filter(u => u.role !== "developer").map(u => `<tr>
-          <td>${esc(u.name)}<span class="sub">${esc(u.rank)}</span></td>
-          <td style="font-weight:800;color:${balanceOf(u.id) < 0 ? "var(--bad)" : "var(--ok)"}">${fmtMoney(balanceOf(u.id))}</td>
+          <td data-l="Сотрудник">${esc(u.name)}<span class="sub">${esc(u.rank)}</span></td>
+          <td data-l="Баланс" style="font-weight:800;color:${balanceOf(u.id) < 0 ? "var(--bad)" : "var(--ok)"}">${fmtMoney(balanceOf(u.id))}</td>
           <td><button class="btn btn-sm btn-bad" data-deduct="${u.id}">Списать</button></td>
         </tr>`).join("")}
       </tbody>
@@ -1364,10 +1393,10 @@ function viewPayroll() {
   const hist = (manage ? S.history : S.history.filter(h => h.userId === myId())).slice(0, 15);
   const histRows = hist.map(h => `
     <tr>
-      <td>${fmt(h.at)}</td>
-      ${manage ? `<td>${esc(h.userName || "—")}</td>` : ""}
-      <td style="font-weight:800;color:${h.amount >= 0 ? "var(--ok)" : "var(--bad)"}">${h.amount >= 0 ? "+" : ""}${fmtMoney(h.amount)}</td>
-      <td>${esc(h.reason || (h.type === "accrual" ? "Одобрен отчёт" : "Списание"))}<span class="sub">кем: ${esc(h.by)}</span></td>
+      <td data-l="Дата">${fmt(h.at)}</td>
+      ${manage ? `<td data-l="Сотрудник">${esc(h.userName || "—")}</td>` : ""}
+      <td data-l="Сумма" style="font-weight:800;color:${h.amount >= 0 ? "var(--ok)" : "var(--bad)"}">${h.amount >= 0 ? "+" : ""}${fmtMoney(h.amount)}</td>
+      <td data-l="Основание">${esc(h.reason || (h.type === "accrual" ? "Одобрен отчёт" : "Списание"))}<span class="sub">кем: ${esc(h.by)}</span></td>
     </tr>`).join("");
 
   return `
@@ -1377,7 +1406,7 @@ function viewPayroll() {
       ${payoutEditor}
       ${balancesBlock}
     </div>
-    <div class="glass table-wrap">
+    <div class="glass table-wrap cardify">
       ${hist.length ? `<table>
         <thead><tr><th>Дата</th>${manage ? "<th>Сотрудник</th>" : ""}<th>Сумма</th><th>Основание</th></tr></thead>
         <tbody>${histRows}</tbody></table>` : `<div class="empty">Операций пока нет 💫</div>`}
@@ -1435,6 +1464,9 @@ function openDeduct(userId) {
 /* ---------- Инициализация ---------- */
 initSparkles();
 initAuth();
+// Мобильная навигация: бургер и закрытие по клику на затемнение
+document.getElementById("btnBurger").onclick = toggleMobileNav;
+document.getElementById("drawerOverlay").onclick = closeMobileNav;
 
 /* Моментальный вход: сессия уже прочитана синхронно при инициализации состояния,
    поэтому при сохранённой сессии дашборд показывается с первого же кадра —
