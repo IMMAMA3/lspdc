@@ -29,17 +29,6 @@
   <div id="toastRoot" class="toast-root"></div>
 
   <script type="module">
-    import { firebaseConfig } from "./firebase-config.js";
-    import "./firebase-proxy.js";
-    import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
-    import { getAuth, onAuthStateChanged, signInAnonymously } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
-    import { getFirestore, doc, getDoc, setDoc } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
-
-    const app = initializeApp(firebaseConfig);
-    const auth = getAuth(app);
-    const fdb = getFirestore(app);
-    const uid = () => crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).slice(2) + Date.now().toString(36);
-
     const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
     function toast(msg, type = "") {
@@ -51,20 +40,35 @@
       setTimeout(() => el.remove(), 3500);
     }
 
-    async function hashPass(pass, salt) {
-      const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(salt + ":" + pass));
-      return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, "0")).join("");
+    /* Идентификатор устройства для серверной сессии (uids/{sid}) */
+    const SID_KEY = "lspd_sid_v1";
+    const mySid = () => {
+      let v = localStorage.getItem(SID_KEY);
+      if (!v) { v = (crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).slice(2) + Date.now().toString(36)); localStorage.setItem(SID_KEY, v); }
+      return v;
+    };
+
+    /* Вызов серверного шлюза /api/db (таймаут 8с, до 2 ретраев) */
+    async function dbCall(body) {
+      let last = null;
+      for (let i = 0; i <= 2; i++) {
+        try {
+          const resp = await Promise.race([
+            fetch("/api/db", { method: "POST", headers: { "content-type": "application/json", "x-sid": mySid() }, body: JSON.stringify(body) }),
+            new Promise((_, rej) => setTimeout(() => rej(new Error("Сервер долго отвечает. Проверьте соединение.")), 8000)),
+          ]);
+          const json = await resp.json().catch(() => ({ ok: false, message: "Некорректный ответ сервера" }));
+          if (!json.ok) throw new Error(json.message || "Ошибка сервера");
+          return json.data;
+        } catch (e) {
+          last = e;
+          if (i < 2) { await new Promise(r => setTimeout(r, 700)); continue; }
+        }
+      }
+      throw last;
     }
 
-    function waitAnon() {
-      return new Promise((resolve, reject) => {
-        if (auth.currentUser) { resolve(auth.currentUser); return; }
-        const unsub = onAuthStateChanged(auth, u => { if (u) { unsub(); resolve(u); } });
-        signInAnonymously(auth).catch(e => { unsub(); reject(e); });
-      });
-    }
-
-    function showForm(anonUser) {
+    function showForm() {
       document.getElementById("setupState").innerHTML = `
         <h1 class="grad-text" style="font-size:22px;text-align:center">Создание аккаунта разработчика</h1>
         <p class="muted" style="text-align:center">Доступно, только пока в системе нет ни одного аккаунта.</p>
@@ -80,21 +84,17 @@
         e.preventDefault();
         const err = document.getElementById("sErr");
         err.hidden = true;
+        const btn = e.target.querySelector('button[type="submit"]');
+        btn.disabled = true;
+        btn.textContent = "⏳ Создание...";
         try {
           const login = document.getElementById("sLogin").value.trim();
-          const pass = document.getElementById("sPass").value;
+          const pass = document.getElementById("sPass").value.trim();
           const name = document.getElementById("sName").value.trim();
           const rank = document.getElementById("sRank").value.trim() || "Developer";
           if (pass.length < 6) throw new Error("Пароль минимум 6 символов.");
           if (!name) throw new Error("Укажите имя.");
-          const salt = uid();
-          const perms = { approve: true, edit_reports: true, create_instructors: true, build_forms: true, set_payouts: true, manage_balance: true };
-          await setDoc(doc(fdb, "users", anonUser.uid), {
-            login, salt, passHash: await hashPass(pass, salt),
-            name, rank, email: login, role: "developer", perms,
-          });
-          await setDoc(doc(fdb, "uids", anonUser.uid), { userId: anonUser.uid });
-          await setDoc(doc(fdb, "setup", "status"), { initialized: true, developer: anonUser.uid });
+          await dbCall({ op: "registerDev", login, pass, name, rank });
           document.getElementById("setupState").innerHTML = `
             <h1 class="grad-text" style="font-size:22px;text-align:center">Готово ✅</h1>
             <p class="muted" style="text-align:center">Аккаунт разработчика создан. Теперь войдите на главной странице сайта с этим логином и паролем.</p>`;
@@ -103,22 +103,26 @@
           err.hidden = false;
           err.textContent = ex?.message || "Не удалось создать аккаунт.";
         }
+        btn.disabled = false;
+        btn.textContent = "Создать аккаунт →";
       };
     }
 
-    waitAnon().then(async anonUser => {
-      const status = await getDoc(doc(fdb, "setup", "status")).catch(() => null);
-      if (status && status.exists()) {
-        document.getElementById("setupState").innerHTML = `
-          <h1 class="grad-text" style="font-size:22px;text-align:center">Инициализация уже выполнена</h1>
-          <p class="muted" style="text-align:center">Аккаунт разработчика существует. Актуальные аккаунты создаёт разработчик в панели управления.</p>`;
-        return;
+    (async () => {
+      try {
+        const st = await dbCall({ op: "setupStatus" });
+        if (st.done) {
+          document.getElementById("setupState").innerHTML = `
+            <h1 class="grad-text" style="font-size:22px;text-align:center">Инициализация уже выполнена</h1>
+            <p class="muted" style="text-align:center">Аккаунт разработчика существует. Актуальные аккаунты создаёт разработчик в панели управления.</p>`;
+          return;
+        }
+        showForm();
+      } catch (ex) {
+        document.getElementById("setupState").innerHTML =
+          `<p class="form-error" style="text-align:center">${esc(ex?.message || "Система недоступна. Попробуйте позже.")}</p>`;
       }
-      showForm(anonUser);
-    }).catch(() => {
-      document.getElementById("setupState").innerHTML =
-        `<p class="form-error" style="text-align:center">Система недоступна. Проверьте конфиг и настройки проекта.</p>`;
-    });
+    })();
   </script>
 </body>
 </html>

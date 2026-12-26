@@ -1,28 +1,61 @@
 "use strict";
 
-/* ============ LSPD Center — Firebase (Auth + Firestore) ============ */
+/* ============ LSPD Center — данные через серверный REST /api/db (Vercel) ============ */
+/* Firebase SDK в браузере больше НЕ используется: ни один запрос не уходит напрямую
+   на *.googleapis.com / *.firebaseio.com — клиент общается только с нашим сервером
+   Vercel (api/db.js — Firestore REST + проверка прав, api/logs.js — логи). */
 
 import { firebaseConfig } from "./firebase-config.js";
-// Должен подключаться до SDK: перехватывает fetch/XHR и отправляет запросы
-// к googleapis.com через Edge-функции Vercel /api (работа из РФ без VPN).
-import { firestoreSettings, apiUrl } from "./firebase-proxy.js";
-import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
-import {
-  getAuth, onAuthStateChanged, signInAnonymously, signOut,
-} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
-import {
-  initializeFirestore, doc, getDoc, setDoc, updateDoc, deleteDoc, addDoc,
-  collection, onSnapshot, query, orderBy, limit, getDocs, where, runTransaction,
-} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
-const app = initializeApp(firebaseConfig);
-const auth = getAuth(app);
-const fdb = initializeFirestore(app, firestoreSettings());
-
-const SDK = "https://www.gstatic.com/firebasejs/10.12.2";
 const SESSION_KEY = "lspd_session_v2";
 
-/* ---------- Константы ---------- */
+/* ---------- База API (относительно домена Vercel / абсолютная с github.io) ---------- */
+const vercelBase = String(firebaseConfig?.vercelApiBase || "").trim().replace(/\/+$/, "");
+const onVercel = typeof location !== "undefined" && location.origin === vercelBase;
+const apiBase = () => onVercel ? "" : vercelBase;
+const DB_URL = apiBase() + "/api/db";
+const LOGS_URL = apiBase() + "/api/logs"; // Vercel Edge-функция api/logs.js — основной путь
+const LOGS_FALLBACK_URL = String(firebaseConfig?.proxyFallbackUrl || "").trim().replace(/\/+$/, "")
+  ? String(firebaseConfig.proxyFallbackUrl).trim().replace(/\/+$/, "") + "/" : ""; // запасной workers.dev
+
+/* ---------- Слой данных: /api/db (таймаут 8 с, до 2 авто-ретраев) ---------- */
+const SID_KEY = "lspd_sid_v1"; // идентификатор устройства для серверной сессии (uids/{sid})
+function mySid() {
+  let v = localStorage.getItem(SID_KEY);
+  if (!v) { v = (crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).slice(2) + Date.now().toString(36)); localStorage.setItem(SID_KEY, v); }
+  return v;
+}
+const sleepMs = ms => new Promise(r => setTimeout(r, ms));
+
+async function dbCall(body, { timeout = 8000, retries = 2 } = {}) {
+  let last = null;
+  for (let i = 0; i <= retries; i++) {
+    try {
+      const resp = await Promise.race([
+        fetch(DB_URL, {
+          method: "POST",
+          headers: { "content-type": "application/json", "x-sid": mySid() },
+          body: JSON.stringify(body),
+        }),
+        new Promise((_, rej) => setTimeout(() =>
+          rej(Object.assign(new Error("Сервер долго отвечает."), { code: "deadline-exceeded" })), timeout)),
+      ]);
+      if ([502, 503, 504].includes(resp.status) && i < retries) { await sleepMs(700); continue; }
+      const json = await resp.json().catch(() => ({ ok: false, code: "internal", message: "Некорректный ответ сервера" }));
+      if (!json.ok) throw Object.assign(new Error(json.message || "Ошибка базы"), { code: json.code || "internal" });
+      return json.data;
+    } catch (e) {
+      last = e;
+      const c = String(e?.code || "");
+      const retryable = ["network-request-failed", "unavailable", "internal", "resource-exhausted"].includes(c)
+        || e instanceof TypeError; // таймаут и права — не ретраим, отдаём пользователю
+      if (retryable && i < retries) { await sleepMs(700); continue; }
+      throw e;
+    }
+  }
+  throw last;
+}
+
 const PERMS = [
   { key: "approve",            label: "Одобрение / отклонение отчётов" },
   { key: "edit_reports",       label: "Редактирование отчётов" },
@@ -47,9 +80,6 @@ const PTD_CACHE_KEY = "lspd_ptd_cache_v3";
 const PTD_CACHE_TTL = 5 * 60 * 1000; // 5 минут
 
 // ---------- Логи LSPD (живой журнал с прокси-сервера Saint-Louis) ----------
-const LOGS_URL = apiUrl("/api/logs"); // Vercel Edge-функция api/logs.js — основной путь
-const LOGS_FALLBACK_URL = String(firebaseConfig?.proxyFallbackUrl || "").trim().replace(/\/+$/, "")
-  ? String(firebaseConfig.proxyFallbackUrl).trim().replace(/\/+$/, "") + "/" : ""; // запасной workers.dev
 const LOGS_CACHE_KEY = "lspd_logs_cache_v1";
 const LOGS_CACHE_TTL = 2 * 60 * 1000; // 2 минуты
 const LOGS_PAGE_SIZE = 50;            // записей на страницу таблицы
@@ -80,9 +110,6 @@ const S = {
   view: "dash", inApp: false,
 };
 
-let subs = [];
-function clearSubs() { subs.forEach(un => un()); subs = []; }
-
 const uid = () => (crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).slice(2) + Date.now().toString(36));
 const fmt = ts => ts ? new Date(ts).toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", year: "2-digit", hour: "2-digit", minute: "2-digit" }) : "—";
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -94,17 +121,6 @@ const myId = () => S.profile?.id;
 const isInst = () => S.profile?.role === "instructor";
 const examField = () => (S.form?.fields || []).find(f => f.type === "radio") || null;
 const balanceOf = id => S.balances[id] || 0;
-
-async function hashPass(pass, salt) {
-  const s = salt + ":" + pass;
-  if (window.crypto?.subtle) {
-    const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s));
-    return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, "0")).join("");
-  }
-  let h = 5381;
-  for (let i = 0; i < s.length; i++) h = ((h * 33) ^ s.charCodeAt(i)) >>> 0;
-  return "djb2_" + h.toString(16);
-}
 
 function defaultForm() {
   return {
@@ -152,16 +168,8 @@ function openModal(html) {
 }
 function closeModal() { document.getElementById("modalRoot").innerHTML = ""; }
 /* ---------- Auth ---------- */
-function authErrorRu(e) {
-  const c = e?.code || "";
-  if (c.includes("invalid-credential") || c.includes("wrong-password") || c.includes("user-not-found")) return "Неверный логин или пароль.";
-  if (c.includes("email-already-in-use")) return "Такой логин уже занят.";
-  if (c.includes("weak-password")) return "Пароль слишком короткий (минимум 6 символов).";
-  if (c.includes("too-many-requests")) return "Слишком много попыток. Попробуйте позже.";
-  if (c.includes("network")) return "Нет соединения с сервером. Проверьте интернет.";
-  if (c.includes("permission-denied")) return "Недостаточно прав для этого действия.";
-  return "Произошла ошибка. Попробуйте ещё раз.";
-}
+/* Ошибки приходят с сервера уже на русском; здесь только фолбэк */
+const authErrorRu = ex => ex?.message || "Произошла ошибка. Попробуйте ещё раз.";
 
 function initAuth() {
   const form = document.getElementById("loginForm");
@@ -176,166 +184,48 @@ function initAuth() {
     submit.innerHTML = "⏳ Вход...";
     try {
       // Сброс зависших/битых старых сессий перед ручным входом
-      const staleKey = localStorage.getItem(SESSION_KEY);
       localStorage.removeItem(SESSION_KEY);
       S.sessionId = null;
       S.profile = null;
       // Мобильные клавиатуры часто добавляют пробел после автоподстановки — обрезаем
       const login = document.getElementById("loginLogin").value.trim();
-      const passRaw = document.getElementById("loginPass").value;
-      const pass = passRaw.trim();
-      // Этап 1: подключение анонимной сессии (на кнопке видно, если застряло)
+      const pass = document.getElementById("loginPass").value.trim();
+      // Этап 1: подключение (на кнопке видно, если застряло)
       submit.innerHTML = "🔌 Подключение...";
-      if (staleKey && auth.currentUser) {
-        // Старая связка сессии с профилем могла зависнуть — анонимную сессию пересоздаём с нуля
-        try { await withTimeout(signOut(auth), 4000); } catch { }
-      }
-      const anonUser = await waitAnon();
-      // Этап 2: проверка логина/пароля в базе
+      // Этап 2: сервер сам ищет пользователя, сверяет хэш и связывает сессию с профилем
       submit.innerHTML = "🔎 Проверка данных...";
-      const doChain = async () => {
-        const q = query(collection(fdb, "users"), where("login", "==", login));
-        let hit = (await getDocs(q)).docs[0];
-        // Точный запрос не нашёл — сравниваем нормализованно (регистр, «_»/пробелы)
-        if (!hit) {
-          const target = login.toLowerCase().replace(/_/g, " ").replace(/\s+/g, " ").trim();
-          const all = await getDocs(collection(fdb, "users"));
-          hit = all.docs.find(d => {
-            const l = String(d.data().login || d.data().email || "");
-            return l.toLowerCase().replace(/_/g, " ").replace(/\s+/g, " ").trim() === target;
-          });
-        }
-        // База УСПЕШНО ответила и пользователя нет — только здесь честное «неверный логин»
-        if (!hit) throw Object.assign(new Error("Неверный логин или пароль."), { code: "WRONG_CREDS" });
-        const data = hit.data();
-        const hash = await hashPass(pass, data.salt || "");
-        // Совместимость со старыми аккаунтами: если пароль обрезался — пробуем исходный
-        const hashRaw = pass !== passRaw ? await hashPass(passRaw, data.salt || "") : null;
-        if (data.passHash !== hash && data.passHash !== hashRaw) {
-          throw Object.assign(new Error("Неверный логин или пароль."), { code: "WRONG_CREDS" });
-        }
-        await setDoc(doc(fdb, "uids", anonUser.uid), { userId: hit.id });
-        return { hit, data };
-      };
-      const { hit, data } = await withTimeout(doChain(), 6000);
+      const profile = await dbCall({ op: "login", login, pass }, { timeout: 8000 });
+      if (!profile) throw Object.assign(new Error("Неверный логин или пароль."), { code: "WRONG_CREDS" });
       // Сессия записывается гарантированно и синхронно — мгновенный вход в кабинет
-      localStorage.setItem(SESSION_KEY, hit.id);
-      S.sessionId = hit.id;
-      S.profile = { id: hit.id, ...data };
-      toast(`Добро пожаловать, ${data.name}!`, "ok");
+      localStorage.setItem(SESSION_KEY, profile.id);
+      S.sessionId = profile.id;
+      S.profile = profile;
+      toast(`Добро пожаловать, ${profile.name}!`, "ok");
       enterApp();
+      startPolling();
     } catch (ex) {
-      const msg = ex?.code === "WRONG_CREDS"
-        ? ex.message
-        : isDbFail(ex) ? dbFailRu(ex) : authErrorRu(ex);
+      const msg = ex?.message || "Ошибка входа.";
       err.hidden = false;
       err.textContent = msg;
       toast(msg, "bad");
-      if (isDbFail(ex)) console.error("Ошибка входа (сеть/база):", ex); // не путать с неверным паролем
+      if (ex?.code && ex.code !== "WRONG_CREDS") console.error("Ошибка входа (сеть/база):", ex);
     }
     submit.disabled = false;
     submit.innerHTML = original;
   };
 }
 
-/* ---------- Распознавание сетевых/правовых сбоев базы ---------- */
-/* Эти ошибки НЕ означают «неверный пароль» — их нельзя маскировать сообщением
-   о неправильных данных, иначе пользователь зря перебирает верные логины. */
-/* Жёсткий таймаут на промис: если сервер завис (VPN/слабый мобильный интернет),
-   не ждём вечно — через `ms` отбиваемся с кодом deadline-exceeded */
-function withTimeout(promise, ms = 6000) {
-  return Promise.race([
-    Promise.resolve(promise),
-    new Promise((_, reject) => setTimeout(() =>
-      reject(Object.assign(new Error("Сервер долго отвечает."), { code: "deadline-exceeded" })), ms)),
-  ]);
-}
-
-const DB_ERR_RU = {
-  "network-request-failed": "Сбой соединения с базой. Проверьте интернет и попробуйте ещё раз.",
-  "unavailable": "База временно недоступна (холодный старт сервера). Пробуем ещё раз…",
-  "deadline-exceeded": "Сервер долго отвечает. Проверьте интернет или отключите VPN и нажмите Войти снова",
-  "internal": "Внутренняя ошибка базы. Попробуйте ещё раз.",
-  "resource-exhausted": "Слишком много запросов к базе. Подождите немного и попробуйте снова.",
-  "permission-denied": "База отклонила запрос (permission-denied). Сообщите разработчику.",
-};
-/* deadline-exceeded (жёсткий таймаут) НЕ ретраится автоматически — пользователь
-   сразу видит понятное сообщение и разблокированную кнопку */
-const DB_RETRY_CODES = new Set([
-  "network-request-failed", "unavailable", "internal", "resource-exhausted",
-]);
-const isDbFail = ex => {
-  const c = String(ex?.code || "");
-  return DB_RETRY_CODES.has(c) || c === "permission-denied" || c === "deadline-exceeded" || ex instanceof TypeError; // TypeError = fetch failed
-};
-const dbFailRu = ex => DB_ERR_RU[String(ex?.code)] || `Сбой соединения с базой${ex?.message ? ` (${ex.message})` : ""}. Попробуйте ещё раз.`;
-
-/* До `tries` попыток с паузой `pause` мс — только для сетевых сбоев/холодного старта */
-async function withRetry(fn, tries = 3, pause = 700) {
-  let last;
-  for (let i = 0; i < tries; i++) {
-    try { return await fn(); }
-    catch (e) {
-      last = e;
-      const c = String(e?.code || "");
-      if (DB_RETRY_CODES.has(c) || e instanceof TypeError) {
-        if (i < tries - 1) { await new Promise(r => setTimeout(r, pause)); continue; }
-      }
-      throw e;
-    }
-  }
-  throw last;
-}
+/* ---------- Распознавание сетевых/правовых сбоев убрано: ошибки приходят
+   с сервера уже готовыми русскими сообщениями (api/db.js) ---------- */
 
 function doLogout() {
-  if (reportsUnsub) { reportsUnsub(); reportsUnsub = null; } // отписка отчётов прежнего пользователя
+  stopPolling(); // опрос сервера прежнего пользователя останавливаем
   S.sessionId = null;
   S.profile = null;
   S.reports = [];
   S.reportsLoaded = false;
   localStorage.removeItem(SESSION_KEY);
   showAuth();
-}
-
-/* Гарантирует анонимную сессию Firebase (нужна для правил безопасности).
-   Жёсткий таймаут 6 с на попытку (VPN/слабый интернет), до 3 попыток с паузой 700 мс.
-   Перед повторной попыткой зависшая анонимная сессия сбрасывается (signOut) —
-   старый зависший токен не блокирует новый вход. */
-function waitAnon(timeoutMs = 6000) {
-  const attempt = () => new Promise((resolve, reject) => {
-    let settled = false;
-    let timer = null;
-    const finish = (fn, arg) => {
-      if (settled) return;
-      settled = true;
-      if (timer) clearTimeout(timer);
-      try { unsub(); } catch { }
-      fn(arg);
-    };
-    const unsub = onAuthStateChanged(auth, u => { if (u) finish(resolve, u); });
-    timer = setTimeout(() =>
-      finish(reject, Object.assign(new Error("Сервер долго отвечает."), { code: "deadline-exceeded" })), timeoutMs);
-    signInAnonymously(auth).catch(e => finish(reject, e));
-  });
-  return (async () => {
-    let lastErr = null;
-    for (let i = 0; i < 3; i++) {
-      try { return await attempt(); }
-      catch (e) {
-        lastErr = e;
-        const c = String(e?.code || "");
-        const retryable = DB_RETRY_CODES.has(c) || e instanceof TypeError || c.includes("network") || c.includes("operation");
-        if (retryable && i < 2) {
-          // Переинициализация анонимной сессии с нуля — сбрасываем возможный зависший токен
-          if (auth.currentUser) { try { await withTimeout(signOut(auth), 4000); } catch { } }
-          await new Promise(r => setTimeout(r, 700));
-          continue;
-        }
-        throw e;
-      }
-    }
-    throw lastErr;
-  })();
 }
 
 function showAuth() {
@@ -387,102 +277,101 @@ function enterApp() {
   document.getElementById("uiUserAvatar").textContent = S.profile.name.trim().charAt(0).toUpperCase();
   renderNav();
   renderView();
-  ensureReportsSub(); // подписка отчётов (профиль уже известен — правила пропустят запрос)
+  refetchReports(); // загрузка отчётов под новые права (профиль уже известен)
   hideBootOverlay(); // данные загружены — снимаем оверлей и открываем готовый дашборд
 }
 
-/* ---------- Подписки Firestore (живая синхронизация) ---------- */
-function subscribeAll() {
-  subs.push(onSnapshot(doc(fdb, "form", "current"), ds => {
-    if (ds.exists()) S.form = { id: ds.id, ...ds.data() };
-    else {
-      S.form = null;
-      if (isDev()) {
-        setDoc(doc(fdb, "form", "current"), defaultForm())
-          .catch(e => toast("Не удалось создать форму по умолчанию: " + (e?.code || e?.message || "нет прав"), "bad"));
-      }
+/* ---------- Опрос сервера /api/db вместо onSnapshot ---------- */
+/* WebChannel-соединения Firebase SDK часто зависали на мобильном интернете и VPN.
+   Теперь данные — обычные fetch с таймаутом и ретраями, обновление — циклический
+   опрос каждые 6 секунд (всегда свежий срез с сервера, без живых соединений). */
+let pollTimer = null, pollBusy = false;
+const POLL_MS = 6000;
+
+const applyUsers = users => {
+  S.users = Array.isArray(users) ? users : [];
+  if (S.sessionId) {
+    const me = S.users.find(x => x.id === S.sessionId);
+    if (me) {
+      S.profile = me;
+      enterApp();
+    } else if (S.profile || S.inApp) {
+      // Сессия есть, но профиль не найден (аккаунт удалён разработчиком)
+      toast("Ваш аккаунт был удалён", "bad");
+      doLogout();
+      return;
     }
-    if (S.inApp) renderView();
-  }));
+  }
+  if (S.inApp) renderView();
+};
 
-  subs.push(onSnapshot(doc(fdb, "payouts", "current"), ds => {
-    S.payouts = ds.exists() ? (ds.data().values || {}) : {};
-    if (S.inApp) renderView();
-  }));
+const applyMeta = async () => {
+  const [form, payouts, integrations] = await Promise.all([
+    dbCall({ op: "get", col: "form", id: "current" }),
+    dbCall({ op: "get", col: "payouts", id: "current" }),
+    dbCall({ op: "get", col: "integrations", id: "current" }),
+  ]);
+  S.form = form || null;
+  S.payouts = payouts?.values || {};
+  S.integrations = integrations || {};
+  if (!S.form && isDev()) {
+    // Формы нет — разработчик создаёт дефолтную (права проверяет сервер)
+    dbCall({ op: "set", col: "form", id: "current", data: defaultForm() })
+      .catch(e => console.error("Не удалось создать форму по умолчанию:", e));
+  }
+};
 
-  subs.push(onSnapshot(doc(fdb, "integrations", "current"), ds => {
-    S.integrations = ds.exists() ? ds.data() : {};
-    if (S.inApp) renderView();
-  }));
-
-  subs.push(onSnapshot(collection(fdb, "users"), ds => {
-    S.users = ds.docs.map(d => ({ id: d.id, ...d.data() }));
-    if (S.sessionId) {
-      const me = S.users.find(x => x.id === S.sessionId);
-      if (me) {
-        S.profile = me;
-        enterApp();
-      } else if (S.profile || S.inApp) {
-        // Сессия есть, но профиль не найден (аккаунт удалён разработчиком)
-        toast("Ваш аккаунт был удалён", "bad");
-        doLogout();
-      }
-    }
-    if (S.inApp) renderView();
-  }));
-
-  subs.push(onSnapshot(query(collection(fdb, "history"), orderBy("at", "desc"), limit(200)), ds => {
-    S.history = ds.docs.map(d => ({ id: d.id, ...d.data() }));
-    if (S.inApp) renderView();
-  }));
-
-  // Отчёты подписываются отдельно — когда известен профиль (см. ensureReportsSub),
-  // т.к. правила Firestore требуют фильтра по своему instructorId
-
-  subs.push(onSnapshot(collection(fdb, "balances"), ds => {
+async function pollNow() {
+  if (!S.inApp || pollBusy) return;
+  pollBusy = true;
+  try {
+    const [users, balances, history, reports] = await Promise.all([
+      dbCall({ op: "list", col: "users" }),
+      dbCall({ op: "list", col: "balances" }),
+      dbCall({ op: "list", col: "history", limit: 200, sort: { field: "at", desc: true } }),
+      dbCall({ op: "list", col: "reports", sort: { field: "submittedAt", desc: true } }),
+    ]);
+    applyUsers(users);
+    if (!S.inApp) return; // вышли из аккаунта во время опроса
     S.balances = {};
-    ds.docs.forEach(d => { S.balances[d.id] = d.data().amount || 0; });
+    (Array.isArray(balances) ? balances : []).forEach(b => { S.balances[b.id] = b.amount || 0; });
+    S.history = Array.isArray(history) ? history : [];
+    applyReports(reports || []);
+    await applyMeta();
     if (S.inApp) renderView();
-  }));
+  } catch (ex) {
+    console.error("Ошибка опроса сервера:", ex?.code || ex?.message || ex);
+  } finally {
+    pollBusy = false;
+  }
 }
 
-/* ---------- Подписка и запросы отчётов (с учётом правил безопасности) ---------- */
-/* Правила /reports разрешают читать только свои отчёты (или все — при approve/edit_reports).
-   Поэтому для инструктора запрос ДОЛЖЕН содержать where instructorId == myId — иначе
-   permission-denied. Фильтр по одному полю без orderBy не требует составного индекса. */
-function reportsQuery() {
-  if (can("approve") || can("edit_reports")) return collection(fdb, "reports");
-  return query(collection(fdb, "reports"), where("instructorId", "==", myId()));
+function startPolling() {
+  if (pollTimer) return;
+  pollNow();
+  pollTimer = setInterval(pollNow, POLL_MS);
+}
+function stopPolling() {
+  if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
 }
 
-const applyReports = (docs, source) => {
-  S.reports = docs.map(d => ({ id: d.id, ...d.data() }))
-    .sort((a, b) => (b.submittedAt || 0) - (a.submittedAt || 0)); // сортировка на клиенте
+// Отчёты: сервер сам фильтрует «только свои» для инструктора (без составных индексов)
+const applyReports = (rows) => {
+  S.reports = (Array.isArray(rows) ? rows : [])
+    .slice() // сортировка «от новых к старым» на клиенте
+    .sort((a, b) => (b.submittedAt || 0) - (a.submittedAt || 0));
   S.reportsLoaded = true;
   saveReportsMirror();
   if (S.inApp) renderView();
 };
 
-let reportsUnsub = null;
-// Подписка включается один раз, когда профиль уже загружен (из enterApp)
-function ensureReportsSub() {
-  if (reportsUnsub || !S.profile) return;
-  reportsUnsub = onSnapshot(reportsQuery(), ds => {
-    applyReports(ds.docs, "snapshot");
-  }, err => {
-    console.error("Ошибка загрузки отчётов (onSnapshot reports):", err);
-    toast("Не удалось загрузить отчёты: " + (err?.code || err?.message || "ошибка базы"), "bad");
-  });
-}
-
-// Актуальная перезагрузка отчётов с сервера (простой запрос без orderBy — без составных индексов)
+// Актуальная перезагрузка отчётов с сервера (после отправки/обработки отчёта)
 async function refetchReports() {
   try {
-    const snap = await getDocs(reportsQuery());
-    applyReports(snap.docs, "refetch");
+    applyReports(await dbCall({ op: "list", col: "reports", sort: { field: "submittedAt", desc: true } }));
   } catch (ex) {
-    console.error("Ошибка перезагрузки отчётов:", ex);
-    /* onSnapshot-подписка догонит позже — не блокируем пользователя */
+    console.error("Ошибка перезагрузки отчётов:", ex?.code || ex?.message || ex);
+    /* цикл опроса догонит позже — не блокируем пользователя */
   }
 }
 
@@ -773,18 +662,20 @@ function bindFill() {
     submit.disabled = true;
     submit.innerHTML = "⏳ Отправка...";
     try {
-      // Записываем ВСЕ идентификаторы автора: работает и в новых, и в будущих фильтрах,
-      // а instructorId/instructorName сохраняются для совместимости со старой логикой
-      await addDoc(collection(fdb, "reports"), {
-        instructorId: myId(), instructorName: S.profile.name,
-        userId: myId(), uid: myId(),
-        login: S.profile.login || S.profile.email || "",
-        nick: S.profile.name, author: S.profile.name,
-        instructor: S.profile.name,
-        answers, status: "pending", submittedAt: Date.now(),
-        reviewedBy: null, reviewedAt: null, comment: "",
+      // Записываем ВСЕ идентификаторы автора; сервер проверяет, что отчёт от своего имени
+      await dbCall({
+        op: "add", col: "reports",
+        data: {
+          instructorId: myId(), instructorName: S.profile.name,
+          userId: myId(), uid: myId(),
+          login: S.profile.login || S.profile.email || "",
+          nick: S.profile.name, author: S.profile.name,
+          instructor: S.profile.name,
+          answers, status: "pending", submittedAt: Date.now(),
+          reviewedBy: null, reviewedAt: null, comment: "",
+        },
       });
-      // Принудительный рефетч с сервера (запрос по правилам безопасности, в обход кеша)
+      // Принудительный рефетч с сервера (в обход кеша)
       await refetchReports();
       toast("Отчёт отправлен на рассмотрение!", "ok");
       S.view = "reports"; renderNav(); renderView();
@@ -838,10 +729,13 @@ function openReview(id, editMode, approveMode = false, rejectMode = false) {
 
   const saveBtn = document.getElementById("saveEdit");
   if (saveBtn) saveBtn.onclick = async () => {
+    saveBtn.disabled = true;
     try {
-      await updateDoc(doc(fdb, "reports", r.id), { answers: collectAnswers(document.getElementById("reviewAnswers"), S.form.fields) });
+      await dbCall({ op: "update", col: "reports", id: r.id, data: { answers: collectAnswers(document.getElementById("reviewAnswers"), S.form.fields) } });
+      refetchReports();
       closeModal(); toast("Отчёт обновлён", "ok");
     } catch (ex) { toast(authErrorRu(ex), "bad"); }
+    saveBtn.disabled = false;
   };
 
   const doBtn = document.getElementById("doReview");
@@ -849,39 +743,19 @@ function openReview(id, editMode, approveMode = false, rejectMode = false) {
     const comment = document.getElementById("reviewComment").value.trim();
     if (rejectMode && !comment) { toast("Укажите причину отклонения", "bad"); return; }
     doBtn.disabled = true;
+    doBtn.textContent = "⏳ Сохранение...";
     try {
-      if (rejectMode) {
-        await updateDoc(doc(fdb, "reports", r.id), { status: "rejected", comment, reviewedBy: S.profile.name, reviewedAt: Date.now() });
-        toast("Отчёт отклонён", "bad");
-      } else {
-        await approveReportTx(r, comment, paid);
-        toast(`Отчёт одобрен ✅${paid > 0 ? ` · зачислено +${fmtMoney(paid)}` : ""}`, "ok");
-      }
+      // Одобрение/отклонение выполняет сервер (api/db.js): проверка прав, статус,
+      // комментарий и зачисление выплаты — одним вызовом
+      await dbCall({ op: "review", id: r.id, approve: !rejectMode, comment, paid });
+      refetchReports();
+      if (rejectMode) toast("Отчёт отклонён", "bad");
+      else toast(`Отчёт одобрен ✅${paid > 0 ? ` · зачислено +${fmtMoney(paid)}` : ""}`, "ok");
       closeModal();
-    } catch (ex) { doBtn.disabled = false; toast(authErrorRu(ex), "bad"); }
+    } catch (ex) { doBtn.disabled = false; doBtn.textContent = rejectMode ? "Отклонить" : "Одобрить"; toast(authErrorRu(ex), "bad"); }
   };
 }
 
-/* Одобрение + начисление выплаты атомарной транзакцией */
-async function approveReportTx(r, comment, paid) {
-  await runTransaction(fdb, async tx => {
-    // ВАЖНО: все чтения — строго до записей
-    let current = 0;
-    if (paid > 0) {
-      const b = await tx.get(doc(fdb, "balances", r.instructorId));
-      current = b.exists() ? b.data().amount : 0;
-    }
-    tx.update(doc(fdb, "reports", r.id), { status: "approved", comment, reviewedBy: S.profile.name, reviewedAt: Date.now() });
-    if (paid > 0) {
-      tx.set(doc(fdb, "balances", r.instructorId), { amount: current + paid });
-      tx.set(doc(fdb, "history", uid()), {
-        userId: r.instructorId, userName: r.instructorName || "",
-        amount: paid, type: "accrual",
-        reason: `Одобрен отчёт #${r.id.slice(0, 5).toUpperCase()}`, at: Date.now(), by: S.profile.name,
-      });
-    }
-  });
-}
 /* ---------- Конструктор форм (как в Google Forms) ---------- */
 let draft = null;
 
@@ -955,7 +829,7 @@ function bindBuilder() {
   document.getElementById("saveBuilder").onclick = async () => {
     if (!draft.title.trim()) { toast("Укажите название формы", "bad"); return; }
     try {
-      await setDoc(doc(fdb, "form", "current"), JSON.parse(JSON.stringify(draft)));
+      await dbCall({ op: "set", col: "form", id: "current", data: JSON.parse(JSON.stringify(draft)) });
       draft = null;
       toast("Форма сохранена ✅", "ok");
     } catch (ex) { toast(authErrorRu(ex), "bad"); }
@@ -1048,17 +922,16 @@ function bindUsers() {
       if (!login) throw new Error("Укажите логин.");
       if (S.users.some(u => (u.login || "").toLowerCase() === login.toLowerCase())) throw new Error("Такой логин уже занят.");
       const salt = uid();
-      await setDoc(doc(fdb, "users", uid()), {
-        login, salt, passHash: await hashPass(pass, salt),
-        name, rank, email: login, role, perms,
+      await dbCall({
+        op: "set", col: "users", id: uid(),
+        data: { login, pass, name, rank, email: login, role, perms }, // пароль хэширует сервер
       });
       toast(`Аккаунт «${name}» создан ✅`, "ok");
-      // Мгновенно обновляем локальный список, чтобы новый аккаунт был виден без ожидания снапшота
+      // Мгновенно обновляем локальный список, чтобы новый аккаунт был виден без ожидания опроса
       try {
-        const snap = await getDocs(collection(fdb, "users"));
-        S.users = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+        S.users = await dbCall({ op: "list", col: "users" });
         if (S.inApp) renderView();
-      } catch { /* onSnapshot обновит список позже */ }
+      } catch { /* цикл опроса обновит список позже */ }
       e.target.reset();
     } catch (ex) {
       err.hidden = false;
@@ -1074,7 +947,7 @@ function bindUsers() {
     if (!u) return;
     if (u.role === "developer") { toast("Нельзя удалить аккаунт разработчика", "bad"); return; }
     try {
-      await deleteDoc(doc(fdb, "users", u.id));
+      await dbCall({ op: "delete", col: "users", id: u.id }); // права проверяет сервер
       toast(`Аккаунт «${u.name}» удалён`, "bad");
     } catch (ex) { toast(authErrorRu(ex), "bad"); }
   });
@@ -1527,7 +1400,7 @@ function bindPayroll() {
     const values = {};
     document.querySelectorAll("[data-pay]").forEach(i => { values[i.dataset.pay] = Math.max(0, +i.value || 0); });
     try {
-      await setDoc(doc(fdb, "payouts", "current"), { values }, { merge: true });
+      await dbCall({ op: "set", col: "payouts", id: "current", data: { values }, merge: true });
       toast("Стоимость экзаменов обновлена ✅", "ok");
     } catch (ex) { toast(authErrorRu(ex), "bad"); }
   };
@@ -1553,19 +1426,19 @@ function openDeduct(userId) {
     const reason = document.getElementById("deductReason").value.trim();
     if (amount <= 0) { toast("Укажите сумму больше нуля", "bad"); return; }
     if (!reason) { toast("Укажите причину списания", "bad"); return; }
+    const btn = document.getElementById("doDeduct");
+    btn.disabled = true;
+    btn.textContent = "⏳ Списание...";
     try {
-      await runTransaction(fdb, async tx => {
-        const bref = doc(fdb, "balances", u.id);
-        const b = await tx.get(bref);
-        tx.set(bref, { amount: (b.exists() ? b.data().amount : 0) - amount });
-        tx.set(doc(fdb, "history", uid()), {
-          userId: u.id, userName: u.name,
-          amount: -amount, type: "deduct", reason, at: Date.now(), by: S.profile.name,
-        });
-      });
+      // Списание выполняет сервер: правка баланса + запись в журнал одним вызовом
+      await dbCall({ op: "deduct", userId: u.id, userName: u.name, amount, reason });
+      await refetchReports(); // свежие балансы/журнал подтянут и циклы опроса
+      pollNow();
       closeModal();
       toast(`Списано ${fmtMoney(amount)} — ${u.name}`, "bad");
     } catch (ex) { toast(authErrorRu(ex), "bad"); }
+    btn.disabled = false;
+    btn.textContent = "Списать";
   };
 }
 /* ---------- Инициализация ---------- */
@@ -1584,22 +1457,8 @@ if (S.sessionId) {
   document.getElementById("appScreen").classList.remove("hidden");
   document.getElementById("btnLogout").onclick = doLogout;
   showBootOverlay();
+  startPolling(); // опрос подтянет профиль/данные и вызовет enterApp (снимет оверлей)
 }
-
-/* Анонимная сессия Firebase нужна только для правил безопасности.
-   Логин/пароль проверяются по коллекции users. */
-waitAnon()
-  .then(() => {
-    if (!S.sessionId) S.sessionId = localStorage.getItem(SESSION_KEY);
-    subscribeAll();
-  })
-  .catch(() => {
-    hideBootOverlay();
-    if (S.inApp && !S.profile) showAuth(); // при сбое подключения с «мгновенным входом» возвращаем логин
-    const err = document.getElementById("loginError");
-    err.hidden = false;
-    err.textContent = "Система авторизации временно недоступна. Попробуйте позже или сообщите разработчику.";
-  });
 
 
 
