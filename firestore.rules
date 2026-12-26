@@ -1,51 +1,113 @@
 rules_version = '2';
 // ============================================================
-//  LSPD Center — правила Firestore (архитектура «серверный шлюз»)
-//  Клиенты больше не обращаются к Firestore напрямую: весь трафик идёт
-//  через серверную Edge-функцию /api/db (Vercel), которая сама проверяет
-//  роли и права (developer / chief / instructor) перед каждой записью.
-//  Поэтому правила открыты для REST-запросов без request.auth — иначе
-//  серверный шлюз получал бы permission-denied на каждый документ.
-//
-//  ВАЖНО: это делает базу доступной для прямых REST-запросов всем, у кого
-//  есть web-ключ (он и так публичный по своей природе). Безопасность
-//  операций обеспечивается кодом api/db.js. Если нужна защита на уровне
-//  самой базы — добавьте App Check / персональный сервисный аккаунт.
+//  LSPD Center — СТРОГИЕ правила Firestore (без ослабления)
+//  Клиенты не обращаются к Firestore напрямую: весь трафик идёт через
+//  серверный шлюз /api/db (Vercel), который действует ОТ ИМЕНИ анонимной
+//  сессии пользователя — сервер сам выполняет Firebase Auth REST
+//  (accounts:signUp / securetoken refresh) и передаёт Bearer idToken в
+//  Firestore REST. Поэтому request.auth != null и связка
+//  uids/{request.auth.uid} -> userId работают, как и задумано.
 // ============================================================
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    // Связка устройства (sid) с профилем — пишет только сервер
-    match /uids/{sid} {
-      allow read, write: if true;
+    // Безопасные функции: не падают, если документов ещё нет
+    function myUserId() {
+      return exists(/databases/$(database)/documents/uids/$(request.auth.uid))
+        ? get(/databases/$(database)/documents/uids/$(request.auth.uid)).data.userId
+        : null;
+    }
+    function myProfile() {
+      return myUserId() != null && exists(/databases/$(database)/documents/users/$(myUserId()))
+        ? get(/databases/$(database)/documents/users/$(myUserId()))
+        : null;
+    }
+    function isDev() {
+      return myProfile() != null && myProfile().data.role == 'developer';
+    }
+    function has(p) {
+      return myProfile() != null && (myProfile().data.role == 'developer' || myProfile().data.perms[p] == true);
     }
 
-    // Маркер «разработчик уже зарегистрирован» — пишет только сервер
-    match /setup/{doc} {
-      allow read, write: if true;
+    // Связка анонимной сессии -> профиль (пишет сервер от имени той же сессии)
+    match /uids/{anonUid} {
+      allow read, write: if request.auth != null && request.auth.uid == anonUid;
     }
 
-    // Аккаунты (создание/изменение/удаление проверяет сервер по сессии)
+    // Пользователи и доступы
     match /users/{uid} {
-      allow read, write: if true;
+      allow read: if request.auth != null;
+      // Создание аккаунтов: разработчик — любых; руководство с доступом
+      // 'create_instructors' — только инструкторов и руководство; самый первый
+      // аккаунт (разработчик) — саморегистрация до маркера setup.
+      allow create: if isDev()
+        || (has('create_instructors')
+            && myProfile().data.role != 'instructor'
+            && request.resource.data.role in ['instructor', 'chief'])
+        || (request.auth.uid == uid
+            && myUserId() == null
+            && !exists(/databases/$(database)/documents/users/$(request.auth.uid))
+            && !exists(/databases/$(database)/documents/setup/status)
+            && request.resource.data.role == 'developer');
+      allow update: if isDev();
+      allow delete: if isDev()
+        || (has('create_instructors')
+            && myProfile().data.role != 'instructor'
+            && uid != myUserId()
+            && resource.data.role != 'developer');
     }
 
-    // Формы отчётов, стоимость экзаменов, интеграции
-    match /form/{doc}     { allow read, write: if true; }
-    match /payouts/{doc}  { allow read, write: if true; }
-    match /integrations/{doc} { allow read, write: if true; }
+    // Маркер «разработчик уже зарегистрирован» — закрывает публичную регистрацию
+    match /setup/{doc} {
+      allow read: if request.auth != null;
+      allow create, update: if isDev()
+        || (myUserId() == null && request.auth.uid == request.resource.data.developer);
+      allow delete: if isDev();
+    }
 
-    // Отчёты (создание только от своего имени со статусом pending — в api/db.js)
+    // Конструктор форм
+    match /form/{doc} {
+      allow read:  if request.auth != null;
+      allow write: if has('build_forms');
+    }
+
+    // Стоимость экзаменов
+    match /payouts/{doc} {
+      allow read:  if request.auth != null;
+      allow write: if has('set_payouts');
+    }
+
+    // Интеграции (только аутентифицированные, запись — разработчик)
+    match /integrations/{doc} {
+      allow read:  if request.auth != null;
+      allow write: if isDev();
+    }
+
+    // Отчёты
     match /reports/{id} {
-      allow read, write: if true;
+      allow read: if request.auth != null
+        && (resource.data.instructorId == myUserId() || has('approve') || has('edit_reports'));
+      allow create: if request.auth != null
+        && request.resource.data.instructorId == myUserId()
+        && request.resource.data.status == 'pending';
+      // Инструктор не может изменять собственные отчёты, даже с выданным доступом
+      allow update: if !(myProfile().data.role == 'instructor' && resource.data.instructorId == myUserId())
+        && (has('edit_reports') || (has('approve') && resource.data.status == 'pending'));
+      allow delete: if isDev();
     }
 
-    // Балансы и журнал операций (права manage_balance/approve — в api/db.js)
+    // Балансы
     match /balances/{uid} {
-      allow read, write: if true;
+      allow read:  if request.auth != null;
+      allow write: if has('manage_balance') || has('approve');
     }
+
+    // Журнал операций (только добавление)
     match /history/{id} {
-      allow read, write: if true;
+      allow read:  if request.auth != null;
+      allow create: if has('manage_balance') || has('approve');
+      allow update, delete: if false;
     }
   }
 }
+

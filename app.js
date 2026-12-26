@@ -19,12 +19,12 @@ const LOGS_FALLBACK_URL = String(firebaseConfig?.proxyFallbackUrl || "").trim().
   ? String(firebaseConfig.proxyFallbackUrl).trim().replace(/\/+$/, "") + "/" : ""; // запасной workers.dev
 
 /* ---------- Слой данных: /api/db (таймаут 8 с, до 2 авто-ретраев) ---------- */
-const SID_KEY = "lspd_sid_v1"; // идентификатор устройства для серверной сессии (uids/{sid})
-function mySid() {
-  let v = localStorage.getItem(SID_KEY);
-  if (!v) { v = (crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).slice(2) + Date.now().toString(36)); localStorage.setItem(SID_KEY, v); }
-  return v;
-}
+/* Анонимная сессия Firebase поддерживается СЕРВЕРОМ (Firebase Auth REST):
+   клиент хранит и передаёт idToken/refreshToken/localId (lspd_auth_v1),
+   сервер обновляет токен при истечении и сам пишет uids/{localId} → userId. */
+const AUTH_KEY = "lspd_auth_v1";
+const loadAuth = () => { try { return JSON.parse(localStorage.getItem(AUTH_KEY) || "null") || null; } catch { return null; } };
+const saveAuth = a => { try { a ? localStorage.setItem(AUTH_KEY, JSON.stringify(a)) : localStorage.removeItem(AUTH_KEY); } catch { } };
 const sleepMs = ms => new Promise(r => setTimeout(r, ms));
 
 async function dbCall(body, { timeout = 8000, retries = 2 } = {}) {
@@ -34,14 +34,15 @@ async function dbCall(body, { timeout = 8000, retries = 2 } = {}) {
       const resp = await Promise.race([
         fetch(DB_URL, {
           method: "POST",
-          headers: { "content-type": "application/json", "x-sid": mySid() },
-          body: JSON.stringify(body),
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ ...body, auth: loadAuth() }),
         }),
         new Promise((_, rej) => setTimeout(() =>
           rej(Object.assign(new Error("Сервер долго отвечает."), { code: "deadline-exceeded" })), timeout)),
       ]);
       if ([502, 503, 504].includes(resp.status) && i < retries) { await sleepMs(700); continue; }
       const json = await resp.json().catch(() => ({ ok: false, code: "internal", message: "Некорректный ответ сервера" }));
+      if (json.auth) saveAuth(json.auth); // сервер мог обновить токен сессии
       if (!json.ok) throw Object.assign(new Error(json.message || "Ошибка базы"), { code: json.code || "internal" });
       return json.data;
     } catch (e) {
@@ -220,6 +221,7 @@ function initAuth() {
 
 function doLogout() {
   stopPolling(); // опрос сервера прежнего пользователя останавливаем
+  saveAuth(null); // анонимная сессия Firebase (токены) больше не нужна
   S.sessionId = null;
   S.profile = null;
   S.reports = [];
@@ -341,6 +343,8 @@ async function pollNow() {
     if (S.inApp) renderView();
   } catch (ex) {
     console.error("Ошибка опроса сервера:", ex?.code || ex?.message || ex);
+    // Потеря сессии (токены/привязка uids) — возвращаем пользователя на экран входа
+    if (ex?.code === "unauthenticated") { toast("Сессия истекла. Войдите заново.", "bad"); doLogout(); }
   } finally {
     pollBusy = false;
   }
