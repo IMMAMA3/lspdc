@@ -46,6 +46,11 @@ const PTD_SHEET_URL = "https://docs.google.com/spreadsheets/d/1iDhco5k9M7qyciV6C
 const PTD_CACHE_KEY = "lspd_ptd_cache_v3";
 const PTD_CACHE_TTL = 5 * 60 * 1000; // 5 минут
 
+// ---------- Логи LSPD (живой журнал с прокси-сервера Saint-Louis) ----------
+const LOGS_URL = "https://evolve-logs.sstecno51.workers.dev/?length=250";
+const LOGS_CACHE_KEY = "lspd_logs_cache_v1";
+const LOGS_CACHE_TTL = 2 * 60 * 1000; // 2 минуты
+
 // Иерархия званий PTD (индекс = старшинство; неизвестные звания идут в конец)
 const PTD_RANK_ORDER = [
   "шериф", "полковник", "подполковник", "майор", "капитан",
@@ -61,6 +66,7 @@ const S = {
   users: [], form: null, payouts: {}, reports: [], balances: {}, history: [],
   integrations: {},
   ptd: { rows: [], status: "idle", error: null, loadedAt: 0 }, // состав PTD (кэш Google Таблицы)
+  logs: { rows: [], status: "idle", error: null, loadedAt: 0 }, // живой журнал LSPD (прокси Saint-Louis)
   view: "dash", inApp: false,
 };
 
@@ -282,6 +288,7 @@ function renderNav() {
   tabs.push({ id: "fill", label: "📝 Отправить отчёт" });
   tabs.push({ id: "payroll", label: "💰 Выплаты" });
   tabs.push({ id: "ptd", label: "🛡 Состав PTD" });
+  tabs.push({ id: "logs", label: "📜 Логи LSPD" });
   if (can("approve")) tabs.push({ id: "cadets", label: "🎓 Кадеты" });
   if (can("build_forms")) tabs.push({ id: "builder", label: "🧩 Конструктор форм" });
   // Панель доступов недоступна роли «инструктор», даже если галочка была выдана
@@ -302,6 +309,7 @@ function renderView() {
   if (S.view === "payroll")  { v.innerHTML = viewPayroll(); bindPayroll(); }
   if (S.view === "cadets")   v.innerHTML = viewCadets();
   if (S.view === "ptd")      { v.innerHTML = viewPtd(); bindPtd(); }
+  if (S.view === "logs")     { v.innerHTML = viewLogs(); bindLogs(); }
   if (S.view === "builder")  { v.innerHTML = viewBuilder(); bindBuilder(); }
   if (S.view === "users")    { v.innerHTML = viewUsers(); bindUsers(); }
 }
@@ -956,6 +964,153 @@ function renderPtdBody() {
       </tr>`).join("")}</tbody></table>`
     : `<div class="empty">${S.ptd.rows.length ? "Ничего не найдено — измените поиск или фильтр 🔍" : "Список состава пока пуст"}</div>`}</div>
   <div class="glass card hint">Данные подгружаются из Google Таблицы, отсортированы от старшего звания к младшему и кэшируются на 5 минут. Обновить вручную — кнопка «⟳ Обновить».</div>`;
+}
+
+/* ---------- Логи LSPD (живой журнал Saint-Louis) ---------- */
+// Очистка ячейки от HTML-тегов (сервер присылает бейджи вида <span class="badge ...">LSPD</span>)
+const logStrip = s => String(s ?? "").replace(/<[^>]*>/g, "").replace(/\s+/g, " ").trim();
+// Принятие/invite: сравниваем по границе слова, чтобы «Перевод (iinvite)» не считался приглашением
+const isInviteAction = a => /принятие/i.test(a) || /(^|[^\p{L}])invite/iu.test(a);
+const isRankAction = a => /изменение ранга/i.test(a);
+const isFireAction = a => /увольнение/i.test(a);
+const logActionChip = a => isInviteAction(a) ? `<span class="chip approved">${esc(a)}</span>`
+  : isRankAction(a) ? `<span class="chip rank">${esc(a)}</span>`
+  : isFireAction(a) ? `<span class="chip rejected">${esc(a)}</span>`
+  : `<span class="chip neutral">${esc(a)}</span>`;
+
+// Ячейка «Изменение ранга»: «старый → новый», при отсутствии одной из сторон — что есть
+function logRankCell(oldR, newR) {
+  const o = logStrip(oldR), n = logStrip(newR);
+  if (o && n) return `${esc(o)} <span class="arrow" style="color:var(--muted)">→</span> <b>${esc(n)}</b>`;
+  if (n) return esc(n);
+  if (o) return esc(o);
+  return `<span class="muted">—</span>`;
+}
+
+// Загрузка журнала с прокси-сервера (кэш 2 минуты, чтобы не дёргать сервер при переключении вкладок)
+async function fetchLogs(force = false) {
+  if (!force) {
+    try {
+      const raw = sessionStorage.getItem(LOGS_CACHE_KEY);
+      if (raw) {
+        const c = JSON.parse(raw);
+        if (Date.now() - c.ts < LOGS_CACHE_TTL && Array.isArray(c.rows)) {
+          S.logs = { rows: c.rows, status: "ready", error: null, loadedAt: c.ts };
+          return;
+        }
+      }
+    } catch { /* кэш повреждён — грузим заново */ }
+  }
+  S.logs = { rows: S.logs.rows, status: "loading", error: null, loadedAt: 0 };
+  renderLogsBody();
+  try {
+    const resp = await fetch(LOGS_URL);
+    if (!resp.ok) throw new Error("HTTP " + resp.status);
+    const json = JSON.parse(await resp.text());
+    if (json.error) throw new Error(json.error); // антибот-защита апстрима или сбой прокси
+    const rows = (json.data || [])
+      .filter(r => logStrip(r[0]) === "LSPD")   // только записи организации LSPD
+      .map(r => ({
+        date:  logStrip(r[7]),  // [7] Дата и время
+        who:   logStrip(r[1]),  // [1] Инициатор
+        whom:  logStrip(r[2]),  // [2] Сотрудник
+        act:   logStrip(r[3]),  // [3] Действие
+        oldR:  logStrip(r[4]),  // [4] Старый ранг
+        newR:  logStrip(r[5]),  // [5] Новый ранг
+        why:   logStrip(r[6]),  // [6] Причина
+      }));
+    S.logs = { rows, status: "ready", error: null, loadedAt: Date.now() };
+    try { sessionStorage.setItem(LOGS_CACHE_KEY, JSON.stringify({ ts: S.logs.loadedAt, rows })); } catch { }
+  } catch (ex) {
+    S.logs = { rows: S.logs.rows, status: "error", error: ex?.message || "нет соединения", loadedAt: 0 };
+  }
+  renderLogsBody();
+}
+
+function viewLogs() {
+  return `
+  <div class="page-head">
+    <h2 class="grad-text">📜 Логи LSPD</h2>
+    <span class="chip rank" id="logsCount"></span>
+  </div>
+  <div class="glass card">
+    <div class="fb-toolbar" style="align-items:flex-end">
+      <label class="field" style="flex:2;min-width:220px;margin:0"><span>Поиск по нику</span>
+        <input id="logsSearch" type="text" placeholder="Инициатор или сотрудник…"></label>
+      <label class="field" style="flex:1;min-width:190px;margin:0"><span>Тип действия</span>
+        <select id="logsType">
+          <option value="">Все действия</option>
+          <option value="rank">Изменение ранга</option>
+          <option value="invite">Принятие</option>
+          <option value="fire">Увольнение</option>
+        </select></label>
+      <button class="btn" id="logsRefresh" title="Запросить свежие данные с сервера" style="height:42px;margin:0">⟳ Обновить</button>
+    </div>
+  </div>
+  <div id="logsBody"></div>`;
+}
+
+function bindLogs() {
+  document.getElementById("logsRefresh").onclick = () => fetchLogs(true);
+  document.getElementById("logsSearch").oninput = renderLogsBody;
+  document.getElementById("logsType").onchange = renderLogsBody;
+  if (S.logs.status === "idle") fetchLogs();
+  else renderLogsBody();
+}
+
+function renderLogsBody() {
+  const box = document.getElementById("logsBody");
+  if (!box) return; // вкладку уже покинули — рендер не нужен
+  const head = document.getElementById("logsCount");
+  const refresh = document.getElementById("logsRefresh");
+
+  if (S.logs.status === "loading") {
+    if (refresh) { refresh.disabled = true; refresh.textContent = "⏳ Загрузка…"; }
+    if (head) head.textContent = "загрузка…";
+    box.innerHTML = `<div class="glass table-wrap">${
+      Array.from({ length: 8 }).map(() =>
+        `<div class="skel-row"><span class="skel" style="max-width:120px"></span><span class="skel" style="max-width:150px"></span><span class="skel" style="max-width:150px"></span><span class="skel" style="max-width:170px"></span><span class="skel"></span><span class="skel" style="max-width:120px"></span></div>`
+      ).join("")}</div>`;
+    return;
+  }
+
+  if (refresh) { refresh.disabled = false; refresh.textContent = "⟳ Обновить"; }
+
+  if (S.logs.status === "error") {
+    if (head) head.textContent = "";
+    box.innerHTML = `<div class="glass empty">⚠️ Не удалось загрузить журнал LSPD (${esc(S.logs.error)}).<br>
+      Проверьте соединение — возможно, сервер логов временно недоступен.
+      <br><button class="btn btn-primary shine" id="logsRetry" style="margin-top:14px">Повторить</button></div>`;
+    const retry = document.getElementById("logsRetry");
+    if (retry) retry.onclick = () => fetchLogs(true);
+    return;
+  }
+
+  // Фильтры: поиск по нику (инициатор + сотрудник) и тип действия
+  const q = (document.getElementById("logsSearch")?.value || "").trim().toLowerCase();
+  const type = document.getElementById("logsType")?.value || "";
+  const list = S.logs.rows.filter(r =>
+    (!q || r.who.toLowerCase().includes(q) || r.whom.toLowerCase().includes(q)) &&
+    (!type || (type === "rank" && isRankAction(r.act)) ||
+             (type === "invite" && isInviteAction(r.act)) ||
+             (type === "fire" && isFireAction(r.act))));
+  if (head) head.textContent = list.length === S.logs.rows.length
+    ? `${S.logs.rows.length} записей`
+    : `${list.length} из ${S.logs.rows.length}`;
+
+  box.innerHTML = `<div class="glass table-wrap">${
+    list.length ? `<table>
+      <thead><tr><th>Дата</th><th>Инициатор</th><th>Сотрудник</th><th>Действие</th><th>Изменение ранга</th><th>Причина</th></tr></thead>
+      <tbody>${list.map(r => `<tr>
+        <td class="muted" style="white-space:nowrap">${esc(r.date)}</td>
+        <td><b>${esc(r.who)}</b></td>
+        <td><b>${esc(r.whom)}</b></td>
+        <td>${logActionChip(r.act)}</td>
+        <td>${logRankCell(r.oldR, r.newR)}</td>
+        <td class="muted">${esc(r.why || "—")}</td>
+      </tr>`).join("")}</tbody></table>`
+    : `<div class="empty">${S.logs.rows.length ? "Ничего не найдено — измените поиск или фильтр 🔍" : "Журнал пока пуст"}</div>`}</div>
+  <div class="glass card hint">Живой журнал действий организации с сервера Saint-Louis (последние 250 записей, из них показываются LSPD). Кэшируется на 2 минуты; обновить вручную — кнопка «⟳ Обновить».</div>`;
 }
 
 /* ---------- Выплаты и баланс ---------- */

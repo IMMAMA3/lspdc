@@ -183,6 +183,7 @@ select option{background:#101735}
 .chip.approved{color:#34d399;border-color:rgba(52,211,153,.4);background:rgba(52,211,153,.1)}
 .chip.rejected{color:#fb7185;border-color:rgba(251,113,133,.4);background:rgba(251,113,133,.1)}
 .chip.rank{color:#93c5fd;border-color:rgba(147,197,253,.35);background:rgba(59,130,246,.12)}
+.chip.neutral{color:var(--muted);border-color:rgba(255,255,255,.18);background:rgba(255,255,255,.06)}
 
 /* ---------- Таблица отчётов ---------- */
 .table-wrap{padding:6px;overflow-x:auto}
