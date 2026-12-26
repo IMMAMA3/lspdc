@@ -69,7 +69,7 @@ const PTD_RANK_ORDER = [
 /* ---------- Состояние (зеркало Firestore) ---------- */
 const S = {
   profile: null,   // документ users/{id} текущего пользователя
-  sessionId: null, // id профиля из localStorage
+  sessionId: localStorage.getItem(SESSION_KEY) || null, // читается синхронно при инициализации — мгновенный вход без мелькания логина
   users: [], form: null, payouts: {}, reports: [], balances: {}, history: [],
   integrations: {},
   ptd: { rows: [], status: "idle", error: null, loadedAt: 0 }, // состав PTD (кэш Google Таблицы)
@@ -212,8 +212,37 @@ function waitAnon() {
 
 function showAuth() {
   S.inApp = false;
+  hideBootOverlay();
   document.getElementById("appScreen").classList.add("hidden");
   document.getElementById("authScreen").classList.remove("hidden");
+}
+
+/* ---------- Оверлей загрузки поверх дашборда (пока устанавливается связь) ---------- */
+let bootTimer = null;
+function showBootOverlay() {
+  if (document.getElementById("bootOverlay")) return;
+  const el = document.createElement("div");
+  el.id = "bootOverlay";
+  el.className = "boot-overlay";
+  el.innerHTML = `<div class="boot-box">
+    <div class="boot-spinner"></div>
+    <div class="boot-text">Подключение к серверу…</div>
+  </div>`;
+  document.body.appendChild(el);
+  // Страхующий таймаут: оверлей в любом случае снимется через 4.5с и не заблокирует интерфейс
+  bootTimer = setTimeout(() => {
+    bootTimer = null;
+    if (!S.profile) showAuth(); // сессия так и не подтвердилась — возвращаем экран входа
+    hideBootOverlay();
+  }, 4500);
+}
+
+function hideBootOverlay() {
+  if (bootTimer) { clearTimeout(bootTimer); bootTimer = null; }
+  const el = document.getElementById("bootOverlay");
+  if (!el) return;
+  el.classList.add("out");            // плавный fade-out 250 мс
+  setTimeout(() => el.remove(), 300);
 }
 
 function enterApp() {
@@ -230,6 +259,7 @@ function enterApp() {
   document.getElementById("uiUserAvatar").textContent = S.profile.name.trim().charAt(0).toUpperCase();
   renderNav();
   renderView();
+  hideBootOverlay(); // данные загружены — снимаем оверлей и открываем готовый дашборд
 }
 
 /* ---------- Подписки Firestore (живая синхронизация) ---------- */
@@ -263,7 +293,8 @@ function subscribeAll() {
       if (me) {
         S.profile = me;
         enterApp();
-      } else if (S.profile) {
+      } else if (S.profile || S.inApp) {
+        // Сессия есть, но профиль не найден (аккаунт удалён разработчиком)
         toast("Ваш аккаунт был удалён", "bad");
         doLogout();
       }
@@ -1247,15 +1278,27 @@ function openDeduct(userId) {
 initSparkles();
 initAuth();
 
+/* Моментальный вход: сессия уже прочитана синхронно при инициализации состояния,
+   поэтому при сохранённой сессии дашборд показывается с первого же кадра —
+   экран авторизации полностью пропускается, поверх висит оверлей подключения. */
+if (S.sessionId) {
+  S.inApp = true;
+  document.getElementById("authScreen").classList.add("hidden");
+  document.getElementById("appScreen").classList.remove("hidden");
+  document.getElementById("btnLogout").onclick = doLogout;
+  showBootOverlay();
+}
+
 /* Анонимная сессия Firebase нужна только для правил безопасности.
    Логин/пароль проверяются по коллекции users. */
 waitAnon()
   .then(() => {
-    const saved = localStorage.getItem(SESSION_KEY);
-    if (saved) S.sessionId = saved;
+    if (!S.sessionId) S.sessionId = localStorage.getItem(SESSION_KEY);
     subscribeAll();
   })
   .catch(() => {
+    hideBootOverlay();
+    if (S.inApp && !S.profile) showAuth(); // при сбое подключения с «мгновенным входом» возвращаем логин
     const err = document.getElementById("loginError");
     err.hidden = false;
     err.textContent = "Система авторизации временно недоступна. Попробуйте позже или сообщите разработчику.";
