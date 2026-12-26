@@ -175,16 +175,37 @@ function initAuth() {
     submit.disabled = true;
     submit.innerHTML = "⏳ Вход...";
     try {
-      const anonUser = await waitAnon();
+      // Мобильные клавиатуры часто добавляют пробел после автоподстановки — обрезаем
       const login = document.getElementById("loginLogin").value.trim();
-      const pass = document.getElementById("loginPass").value;
-      const q = query(collection(fdb, "users"), where("login", "==", login));
-      const snap = await getDocs(q);
-      const hit = snap.docs[0];
-      if (!hit) throw new Error("Неверный логин или пароль.");
-      const data = hit.data();
-      if (data.passHash !== await hashPass(pass, data.salt || "")) throw new Error("Неверный логин или пароль.");
-      await setDoc(doc(fdb, "uids", anonUser.uid), { userId: hit.id });
+      const passRaw = document.getElementById("loginPass").value;
+      const pass = passRaw.trim();
+      // Цепочка signInAnonymously → поиск в users → запись uids/{uid} с ретраями
+      const anonUser = await waitAnon();
+      const doChain = async () => {
+        const q = query(collection(fdb, "users"), where("login", "==", login));
+        let hit = (await getDocs(q)).docs[0];
+        // Точный запрос не нашёл — сравниваем нормализованно (регистр, «_»/пробелы)
+        if (!hit) {
+          const target = login.toLowerCase().replace(/_/g, " ").replace(/\s+/g, " ").trim();
+          const all = await getDocs(collection(fdb, "users"));
+          hit = all.docs.find(d => {
+            const l = String(d.data().login || d.data().email || "");
+            return l.toLowerCase().replace(/_/g, " ").replace(/\s+/g, " ").trim() === target;
+          });
+        }
+        // База УСПЕШНО ответила и пользователя нет — только здесь честное «неверный логин»
+        if (!hit) throw Object.assign(new Error("Неверный логин или пароль."), { code: "WRONG_CREDS" });
+        const data = hit.data();
+        const hash = await hashPass(pass, data.salt || "");
+        // Совместимость со старыми аккаунтами: если пароль обрезался — пробуем исходный
+        const hashRaw = pass !== passRaw ? await hashPass(passRaw, data.salt || "") : null;
+        if (data.passHash !== hash && data.passHash !== hashRaw) {
+          throw Object.assign(new Error("Неверный логин или пароль."), { code: "WRONG_CREDS" });
+        }
+        await setDoc(doc(fdb, "uids", anonUser.uid), { userId: hit.id });
+        return { hit, data };
+      };
+      const { hit, data } = await withRetry(doChain);
       // Сессия записывается гарантированно и синхронно — мгновенный вход в кабинет
       localStorage.setItem(SESSION_KEY, hit.id);
       S.sessionId = hit.id;
@@ -192,13 +213,54 @@ function initAuth() {
       toast(`Добро пожаловать, ${data.name}!`, "ok");
       enterApp();
     } catch (ex) {
+      const msg = ex?.code === "WRONG_CREDS"
+        ? ex.message
+        : isDbFail(ex) ? dbFailRu(ex) : authErrorRu(ex);
       err.hidden = false;
-      err.textContent = ex?.message || "Ошибка входа.";
-      toast(ex?.code ? authErrorRu(ex) : (ex?.message || "Ошибка входа."), "bad");
+      err.textContent = msg;
+      toast(msg, "bad");
+      if (isDbFail(ex)) console.error("Ошибка входа (сеть/база):", ex); // не путать с неверным паролем
     }
     submit.disabled = false;
     submit.innerHTML = original;
   };
+}
+
+/* ---------- Распознавание сетевых/правовых сбоев базы ---------- */
+/* Эти ошибки НЕ означают «неверный пароль» — их нельзя маскировать сообщением
+   о неправильных данных, иначе пользователь зря перебирает верные логины. */
+const DB_ERR_RU = {
+  "network-request-failed": "Сбой соединения с базой. Проверьте интернет и попробуйте ещё раз.",
+  "unavailable": "База временно недоступна (холодный старт сервера). Пробуем ещё раз…",
+  "deadline-exceeded": "База не ответила вовремя (таймаут). Попробуйте ещё раз.",
+  "internal": "Внутренняя ошибка базы. Попробуйте ещё раз.",
+  "resource-exhausted": "Слишком много запросов к базе. Подождите немного и попробуйте снова.",
+  "permission-denied": "База отклонила запрос (permission-denied). Сообщите разработчику.",
+};
+const DB_RETRY_CODES = new Set([
+  "network-request-failed", "unavailable", "deadline-exceeded", "internal", "resource-exhausted",
+]);
+const isDbFail = ex => {
+  const c = String(ex?.code || "");
+  return DB_RETRY_CODES.has(c) || c === "permission-denied" || ex instanceof TypeError; // TypeError = fetch failed
+};
+const dbFailRu = ex => DB_ERR_RU[String(ex?.code)] || `Сбой соединения с базой${ex?.message ? ` (${ex.message})` : ""}. Попробуйте ещё раз.`;
+
+/* До `tries` попыток с паузой `pause` мс — только для сетевых сбоев/холодного старта */
+async function withRetry(fn, tries = 3, pause = 700) {
+  let last;
+  for (let i = 0; i < tries; i++) {
+    try { return await fn(); }
+    catch (e) {
+      last = e;
+      const c = String(e?.code || "");
+      if (DB_RETRY_CODES.has(c) || e instanceof TypeError) {
+        if (i < tries - 1) { await new Promise(r => setTimeout(r, pause)); continue; }
+      }
+      throw e;
+    }
+  }
+  throw last;
 }
 
 function doLogout() {
@@ -212,7 +274,7 @@ function doLogout() {
 }
 
 /* Гарантирует анонимную сессию Firebase (нужна для правил безопасности).
-   На мобильном интернете первый запрос может упасть — до 2 ретраев с паузой 800 мс. */
+   На мобильном интернете / холодном старте прокси: до 3 попыток с паузой 700 мс. */
 function waitAnon() {
   const attempt = () => new Promise((resolve, reject) => {
     if (auth.currentUser) { resolve(auth.currentUser); return; }
@@ -223,9 +285,15 @@ function waitAnon() {
   });
   return (async () => {
     let lastErr = null;
-    for (let i = 0; i <= 2; i++) {
+    for (let i = 0; i < 3; i++) {
       try { return await attempt(); }
-      catch (e) { lastErr = e; if (i < 2) await new Promise(r => setTimeout(r, 800)); }
+      catch (e) {
+        lastErr = e;
+        const retryable = DB_RETRY_CODES.has(String(e?.code || "")) || e instanceof TypeError
+          || String(e?.code || "").includes("network") || String(e?.code || "").includes("operation");
+        if (retryable && i < 2) { await new Promise(r => setTimeout(r, 700)); continue; }
+        throw e;
+      }
     }
     throw lastErr;
   })();
@@ -925,7 +993,7 @@ function bindUsers() {
     const err = document.getElementById("userError");
     err.hidden = true;
     const login = document.getElementById("uEmail").value.trim();
-    const pass = document.getElementById("uPass").value;
+    const pass = document.getElementById("uPass").value.trim();
     const name = document.getElementById("uName").value.trim();
     const rank = document.getElementById("uRank").value.trim() || "Instructor";
     const role = document.getElementById("uRole").value;
