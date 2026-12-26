@@ -320,11 +320,17 @@ function subscribeAll() {
     if (S.inApp) renderView();
   }));
 
-  subs.push(onSnapshot(query(collection(fdb, "reports"), orderBy("submittedAt", "desc")), ds => {
-    S.reports = ds.docs.map(d => ({ id: d.id, ...d.data() }));
+  subs.push(onSnapshot(collection(fdb, "reports"), ds => {
+    // Простой запрос без orderBy/where — не зависит от составных индексов Firestore.
+    // Сортировка «от новых к старым» — на клиенте.
+    S.reports = ds.docs.map(d => ({ id: d.id, ...d.data() }))
+      .sort((a, b) => (b.submittedAt || 0) - (a.submittedAt || 0));
     S.reportsLoaded = true;
     saveReportsMirror(); // актуальные счётчики — в localStorage
     if (S.inApp) renderView();
+  }, err => {
+    console.error("Ошибка загрузки отчётов (onSnapshot reports):", err);
+    toast("Не удалось загрузить отчёты: " + (err?.code || err?.message || "ошибка базы"), "bad");
   }));
 
   subs.push(onSnapshot(collection(fdb, "balances"), ds => {
@@ -380,13 +386,35 @@ const noForm = () => `<div class="glass empty">Форма ещё не настр
 // Зеркало счётчиков отчётов в localStorage: показывает актуальные числа сразу после
 // открытия дашборда на мобильном интернете, пока onSnapshot(getDocs) ещё не ответил.
 const REPORTS_MIRROR_KEY = "lspd_reports_mirror_v1";
+
+// Нормализация строки для сопоставления авторов: без учёта регистра,
+// подчёркивания приравнены пробелам, пробелы схлопнуты (Loys_Surolev == "Loys Surolev")
+const normAuthor = s => String(s ?? "").toLowerCase().replace(/_/g, " ").replace(/\s+/g, " ").trim();
+
+// Все возможные идентификаторы текущего пользователя (uid, логин, ник)
+const myAuthorKeys = () => {
+  const p = S.profile || {};
+  return [
+    p.id, p.uid, p.userId, p.login, p.email, p.name, p.nick, p.author,
+  ].map(v => normAuthor(v)).filter(Boolean);
+};
+
+// Универсальный фильтр «моих» отчётов: совпадение по ЛЮБОМУ из полей автора
+// (userId/uid/login/nick/author/instructor/instructorId/instructorName) —
+// работает и для старых, и для новых отчётов, без учёта регистра и «_»/пробелов
+const isMyReport = r => {
+  const keys = myAuthorKeys();
+  if (!keys.length) return false;
+  const fields = [
+    r.instructorId, r.userId, r.uid, r.login, r.nick,
+    r.author, r.instructor, r.instructorName, r.userName,
+  ];
+  return fields.some(f => f && keys.includes(normAuthor(f)));
+};
+
 const myReportList = () => {
   if (can("approve")) return S.reports;
-  const myIdStr = String(myId() || "");
-  const myName = String(S.profile?.name || "").trim();
-  return S.reports.filter(r =>
-    String(r.instructorId || "") === myIdStr ||
-    (!r.instructorId && myName && String(r.instructorName || "").trim() === myName));
+  return S.reports.filter(isMyReport);
 };
 
 function saveReportsMirror() {
@@ -477,8 +505,8 @@ function viewReports() {
       <td>${statusChip(r.status)}</td>
       <td><div class="fb-toolbar">
         <button class="btn btn-sm" data-view-r="${r.id}">Просмотр</button>
-        ${can("edit_reports") && !(r.instructorId === myId() && isInst()) ? `<button class="btn btn-sm" data-edit-r="${r.id}">✏️</button>` : ""}
-        ${can("approve") && r.status === "pending" && !(r.instructorId === myId() && isInst()) ? `
+        ${can("edit_reports") && !(isMyReport(r) && isInst()) ? `<button class="btn btn-sm" data-edit-r="${r.id}">✏️</button>` : ""}
+        ${can("approve") && r.status === "pending" && !(isMyReport(r) && isInst()) ? `
           <button class="btn btn-sm btn-ok" data-approve-r="${r.id}">Одобрить</button>
           <button class="btn btn-sm btn-bad" data-reject-r="${r.id}">Отклонить</button>` : ""}
       </div></td>
@@ -575,19 +603,29 @@ function bindFill() {
     submit.disabled = true;
     submit.innerHTML = "⏳ Отправка...";
     try {
+      // Записываем ВСЕ идентификаторы автора: работает и в новых, и в будущих фильтрах,
+      // а instructorId/instructorName сохраняются для совместимости со старой логикой
       await addDoc(collection(fdb, "reports"), {
         instructorId: myId(), instructorName: S.profile.name,
+        userId: myId(), uid: myId(),
+        login: S.profile.login || S.profile.email || "",
+        nick: S.profile.name, author: S.profile.name,
+        instructor: S.profile.name,
         answers, status: "pending", submittedAt: Date.now(),
         reviewedBy: null, reviewedAt: null, comment: "",
       });
-      // Принудительный рефетч с сервера (не из локального кеша SDK) — счётчики
-      // и «Мои отчёты» обновляются мгновенно, даже если onSnapshot задержался
+      // Принудительный рефетч с сервера (простой запрос без where/orderBy — без
+      // составных индексов, в обход локального кеша) + сортировка на клиенте
       try {
-        const snap = await getDocs(query(collection(fdb, "reports"), orderBy("submittedAt", "desc")));
-        S.reports = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+        const snap = await getDocs(collection(fdb, "reports"));
+        S.reports = snap.docs.map(d => ({ id: d.id, ...d.data() }))
+          .sort((a, b) => (b.submittedAt || 0) - (a.submittedAt || 0));
         S.reportsLoaded = true;
         saveReportsMirror();
-      } catch { /* onSnapshot-подписка догонит позже — не блокируем пользователя */ }
+      } catch (ex) {
+        console.error("Ошибка перезагрузки отчётов после отправки:", ex);
+        /* onSnapshot-подписка догонит позже — не блокируем пользователя */
+      }
       toast("Отчёт отправлен на рассмотрение!", "ok");
       S.view = "reports"; renderNav(); renderView();
     } catch (ex) { toast(authErrorRu(ex), "bad"); }
@@ -601,7 +639,7 @@ function openReview(id, editMode, approveMode = false, rejectMode = false) {
   if (!r || !S.form) return;
   // Защита: инструктор не может проверять, одобрять или редактировать собственный отчёт
   // (руководство и разработчик — могут)
-  if (r.instructorId === myId() && isInst() && (editMode || approveMode || rejectMode)) {
+  if (isMyReport(r) && isInst() && (editMode || approveMode || rejectMode)) {
     toast("Инструктор не может проверять свой отчёт", "bad");
     return;
   }
