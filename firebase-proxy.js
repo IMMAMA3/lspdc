@@ -1,37 +1,42 @@
 // ============================================================
-//  LSPD Center — обход блокировки googleapis.com (работа без VPN)
+//  LSPD Center — обход блокировки googleapis.com и workers.dev
+//  (работа из РФ напрямую, без VPN)
 // ============================================================
-//  Провайдеры в РФ обрывают соединения с *.googleapis.com, из-за чего
-//  Firebase Auth и Firestore не отвечают («Could not reach backend»).
+//  Провайдеры в РФ блокируют *.googleapis.com и *.workers.dev, поэтому
+//  запросы Firebase и живого журнала идут через Edge-функции Vercel (/api):
 //
-//  Этот модуль переписывает сетевые запросы Firebase SDK на ваш
-//  Cloudflare Worker-прокси, если в firebase-config.js задан proxyUrl:
+//    https://firestore.googleapis.com/google.firestore.v1.Firestore/...?...
+//      ↓ (перехват fetch/XHR)
+//    <vercelApiBase>/api/firebase?u=https%3A%2F%2Ffirestore.googleapis.com%2F...
 //
-//    https://securetoken.googleapis.com/v1/token?...
-//      ↓ (fetch)
-//    https://<proxyUrl>/securetoken.googleapis.com/v1/token?...
-//
-//    https://firestore.googleapis.com/google.firestore.v1.Firestore/...
-//      ↓ (XHR)
-//    https://<proxyUrl>/firestore.googleapis.com/google.firestore.v1.Firestore/...
-//
-//  Код самого прокси — в файле cloudflare-worker.js, инструкция — в README.md
-//  (раздел «Работа без VPN»). Если proxyUrl не задан, модуль ничего не меняет.
+//  На домене Vercel (lspdc.vercel.app) пути относительные (/api/...),
+//  с других хостов (github.io, localhost) — абсолютные https://lspdc.vercel.app/api/...
+//  Код функций — в api/firebase.js и api/logs.js.
+//  Если задан proxyFallbackUrl, при сбое Vercel автоматически используется
+//  запасной прокси на workers.dev (старый формат /<домен>/<путь>).
 // ============================================================
 
 import { firebaseConfig } from "./firebase-config.js";
 
-/* ---------- Адрес прокси (читается лениво, чтобы можно было менять на лету) ---------- */
-let proxyCache = { raw: null, origin: "" };
+/* ---------- База API и запасной прокси (читаются лениво) ---------- */
+let baseCache = { raw: null, base: "", fallback: "" };
 
-function currentProxyOrigin() {
-  const raw = String(firebaseConfig?.proxyUrl || "").trim();
-  if (!raw) return "";
-  if (proxyCache.raw === raw) return proxyCache.origin;
-  let origin = "";
-  try { origin = new URL(raw).origin; } catch { origin = ""; } // требуется полный адрес
-  proxyCache = { raw, origin };
-  return origin;
+function currentBases() {
+  const cfgBase = String(firebaseConfig?.vercelApiBase || "").trim().replace(/\/+$/, "");
+  const cfgFallback = String(firebaseConfig?.proxyFallbackUrl || "").trim().replace(/\/+$/, "");
+  const rawKey = cfgBase + "|" + cfgFallback;
+  if (baseCache.raw === rawKey) return baseCache;
+
+  // Прокси отключён — запросы идут напрямую (нужен VPN)
+  if (firebaseConfig?.useVercelProxy === false || !cfgBase) {
+    baseCache = { raw: rawKey, base: "", fallback: "" };
+    return baseCache;
+  }
+  // На домене Vercel — относительные пути, с остальных хостов — абсолютные
+  const loc = globalThis.location;
+  const base = loc && loc.origin === cfgBase ? "" : cfgBase;
+  baseCache = { raw: rawKey, base, fallback: cfgFallback };
+  return baseCache;
 }
 
 /* Домены Firebase, которые разрешено заворачивать в прокси */
@@ -44,36 +49,88 @@ const UPSTREAM_HOSTS = new Set([
 ]);
 
 /**
- * Переписывает URL сервисов Firebase на адрес прокси.
- * Остальные URL (gstatic, CDN, свой сайт) не трогает. Экспортировано для тестов.
+ * Адрес API-эндпоинта для сторонних запросов (логи LSPD и т.п.).
+ * На домене Vercel возвращает относительный путь (/api/logs),
+ * с github.io и localhost — абсолютный (https://lspdc.vercel.app/api/logs).
+ */
+export function apiUrl(path = "/api/logs") {
+  const { base } = currentBases();
+  const p = String(path).startsWith("/") ? path : "/" + path;
+  return base ? `${base}${p}` : p;
+}
+
+/**
+ * Переписывает URL сервисов Firebase на Vercel Edge-прокси.
+ * Остальные URL (gstatic, CDN, Google Таблица) не трогает. Экспортировано для тестов.
  */
 export function toProxyUrl(rawUrl) {
-  const proxy = currentProxyOrigin();
-  if (!proxy) return String(rawUrl);
+  const { base, fallback } = currentBases();
+  if (!base) {
+    // Резервный режим: старый прокси-воркер, если proxyUrl задан вручную
+    const legacy = String(firebaseConfig?.proxyUrl || "").trim();
+    if (!legacy) return String(rawUrl);
+    try {
+      let origin;
+      try { origin = new URL(legacy).origin; } catch { origin = legacy.replace(/\/+$/, ""); }
+      const u = new URL(String(rawUrl), globalThis.location?.href || "https://localhost/");
+      if (u.protocol !== "https:" || !UPSTREAM_HOSTS.has(u.hostname)) return String(rawUrl);
+      return `${origin}/${u.hostname}${u.pathname}${u.search}${u.hash}`;
+    } catch { return String(rawUrl); }
+  }
   try {
     const u = new URL(String(rawUrl), globalThis.location?.href || "https://localhost/");
     if (u.protocol !== "https:" || !UPSTREAM_HOSTS.has(u.hostname)) return String(rawUrl);
-    return `${proxy}/${u.hostname}${u.pathname}${u.search}${u.hash}`;
+    return `${base}/api/firebase?u=${encodeURIComponent(u.href)}`;
   } catch {
     return String(rawUrl);
   }
 }
 
-/* ---------- Перехват fetch ---------- */
+/* Запасной адрес в старом формате воркера (используется только при сбое Vercel) */
+function toFallbackUrl(rawUrl) {
+  const { fallback } = currentBases();
+  if (!fallback) return "";
+  try {
+    const u = new URL(String(rawUrl), globalThis.location?.href || "https://localhost/");
+    if (u.protocol !== "https:" || !UPSTREAM_HOSTS.has(u.hostname)) return "";
+    return `${fallback}/${u.hostname}${u.pathname}${u.search}${u.hash}`;
+  } catch {
+    return "";
+  }
+}
+
+/* ---------- Перехват fetch (с запасным прокси при сбое основного) ---------- */
 const nativeFetch = typeof globalThis.fetch === "function" ? globalThis.fetch.bind(globalThis) : null;
 
+async function fetchWithFallback(primaryUrl, fallbackUrl, init) {
+  try {
+    return await nativeFetch(primaryUrl, init);
+  } catch (e) {
+    if (!fallbackUrl) throw e;
+    return await nativeFetch(fallbackUrl, init);
+  }
+}
+
 if (nativeFetch) {
-  globalThis.fetch = function proxyFetch(input, init) {
+  globalThis.fetch = async function proxyFetch(input, init) {
     try {
-      if (typeof input === "string" || input instanceof URL) {
-        const rewritten = toProxyUrl(input);
-        if (rewritten !== String(input)) return nativeFetch(rewritten, init);
-      } else if (input && typeof input.url === "string" && !input.bodyUsed) {
-        const rewritten = toProxyUrl(input.url);
-        if (rewritten !== input.url) {
+      const rawUrl = (typeof input === "string" || input instanceof URL)
+        ? String(input)
+        : (input && typeof input.url === "string" ? input.url : "");
+      const rewritten = rawUrl ? toProxyUrl(rawUrl) : "";
+      if (rewritten && rewritten !== rawUrl) {
+        const fallbackUrl = toFallbackUrl(rawUrl);
+        if (typeof input === "string" || input instanceof URL) {
+          return await fetchWithFallback(rewritten, fallbackUrl, init);
+        }
+        if (input && typeof input.url === "string" && !input.bodyUsed) {
           const reqInit = { method: input.method, headers: input.headers, mode: "cors", credentials: "omit", redirect: "follow" };
           if (input.body) { reqInit.body = input.body; reqInit.duplex = "half"; }
-          return nativeFetch(new Request(rewritten, reqInit), init);
+          return await fetchWithFallback(
+            new Request(rewritten, reqInit),
+            fallbackUrl ? new Request(fallbackUrl, reqInit) : null,
+            reqInit,
+          );
         }
       }
     } catch { /* прокси неприменим к этому запросу — идём напрямую */ }
@@ -100,3 +157,5 @@ export function firestoreSettings() {
   if (firebaseConfig?.proxyForceLongPolling) s.experimentalForceLongPolling = true;
   return s;
 }
+
+

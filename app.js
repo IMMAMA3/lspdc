@@ -3,9 +3,9 @@
 /* ============ LSPD Center — Firebase (Auth + Firestore) ============ */
 
 import { firebaseConfig } from "./firebase-config.js";
-// Должен подключаться до SDK: перехватывает fetch/XHR и при заданном proxyUrl
-// отправляет запросы к googleapis.com через наш Cloudflare Worker (работа без VPN).
-import { firestoreSettings } from "./firebase-proxy.js";
+// Должен подключаться до SDK: перехватывает fetch/XHR и отправляет запросы
+// к googleapis.com через Edge-функции Vercel /api (работа из РФ без VPN).
+import { firestoreSettings, apiUrl } from "./firebase-proxy.js";
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import {
   getAuth, onAuthStateChanged, signInAnonymously,
@@ -47,7 +47,9 @@ const PTD_CACHE_KEY = "lspd_ptd_cache_v3";
 const PTD_CACHE_TTL = 5 * 60 * 1000; // 5 минут
 
 // ---------- Логи LSPD (живой журнал с прокси-сервера Saint-Louis) ----------
-const LOGS_URL = "https://evolve-logs.sstecno51.workers.dev/"; // без length — воркер отдаёт все логи LSPD
+const LOGS_URL = apiUrl("/api/logs"); // Vercel Edge-функция api/logs.js — основной путь
+const LOGS_FALLBACK_URL = String(firebaseConfig?.proxyFallbackUrl || "").trim().replace(/\/+$/, "")
+  ? String(firebaseConfig.proxyFallbackUrl).trim().replace(/\/+$/, "") + "/" : ""; // запасной workers.dev
 const LOGS_CACHE_KEY = "lspd_logs_cache_v1";
 const LOGS_CACHE_TTL = 2 * 60 * 1000; // 2 минуты
 const LOGS_PAGE_SIZE = 50;            // записей на страницу таблицы
@@ -323,12 +325,12 @@ function subscribeAll() {
 function renderNav() {
   const tabs = [{ id: "dash", label: "📊 Обзор" }];
   tabs.push({ id: "reports", label: "🗂 Отчёты" });
-  tabs.push({ id: "fill", label: "📝 Отправить отчёт" });
+  tabs.push({ id: "fill", label: "📝 Отправить" });
   tabs.push({ id: "payroll", label: "💰 Выплаты" });
   tabs.push({ id: "ptd", label: "🛡 Состав PTD" });
   tabs.push({ id: "logs", label: "📜 Логи LSPD" });
   if (can("approve")) tabs.push({ id: "cadets", label: "🎓 Кадеты" });
-  if (can("build_forms")) tabs.push({ id: "builder", label: "🧩 Конструктор форм" });
+  if (can("build_forms")) tabs.push({ id: "builder", label: "🧩 Конструктор" });
   // Панель доступов недоступна роли «инструктор», даже если галочка была выдана
   if (can("create_instructors") && !isInst()) tabs.push({ id: "users", label: "👥 Пользователи" });
 
@@ -1042,8 +1044,17 @@ async function fetchLogs(force = false) {
   S.logs = { rows: S.logs.rows, status: "loading", error: null, loadedAt: 0 };
   renderLogsBody();
   try {
-    const resp = await fetch(LOGS_URL);
-    if (!resp.ok) throw new Error("HTTP " + resp.status);
+    // Основной путь — Vercel Edge /api/logs; при недоступности — запасной workers.dev
+    const urls = LOGS_FALLBACK_URL ? [LOGS_URL, LOGS_FALLBACK_URL] : [LOGS_URL];
+    let resp = null, lastErr = null;
+    for (const u of urls) {
+      try {
+        const r = await fetch(u);
+        if (r.ok) { resp = r; break; }
+        lastErr = new Error("HTTP " + r.status);
+      } catch (e) { lastErr = e; }
+    }
+    if (!resp) throw lastErr || new Error("нет соединения");
     const json = JSON.parse(await resp.text());
     if (json.error) throw new Error(json.error); // антибот-защита апстрима или сбой прокси
     const rows = (json.data || [])
