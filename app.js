@@ -106,8 +106,8 @@ const S = {
   users: [], form: null, payouts: {}, reports: [], balances: {}, history: [],
   reportsLoaded: false, // список отчётов получен с сервера (до этого на дашборде — кеш-зеркало)
   integrations: {},
-  ptd: { rows: [], status: "idle", error: null, loadedAt: 0 }, // состав PTD (кэш Google Таблицы)
-  logs: { rows: [], status: "idle", error: null, loadedAt: 0, page: 1 }, // живой журнал LSPD (прокси Saint-Louis)
+  ptd: { rows: [], status: "idle", error: null, loadedAt: 0, q: "", rankSel: "" }, // состав PTD (кэш Google Таблицы)
+  logs: { rows: [], status: "idle", error: null, loadedAt: 0, page: 1, q: "", typeSel: "" }, // живой журнал LSPD
   view: "dash", inApp: false,
 };
 
@@ -222,6 +222,7 @@ function initAuth() {
 function doLogout() {
   stopPolling(); // опрос сервера прежнего пользователя останавливаем
   saveAuth(null); // анонимная сессия Firebase (токены) больше не нужна
+  appRendered = false; // следующий вход перерисует интерфейс с нуля
   S.sessionId = null;
   S.profile = null;
   S.reports = [];
@@ -265,6 +266,7 @@ function hideBootOverlay() {
   setTimeout(() => el.remove(), 300);
 }
 
+let appRendered = false;
 function enterApp() {
   if (!S.profile) return;
   if (!S.inApp) {
@@ -274,13 +276,43 @@ function enterApp() {
     document.getElementById("appScreen").classList.remove("hidden");
     document.getElementById("btnLogout").onclick = doLogout;
   }
+  // Шапка профиля — точечно, БЕЗ перерисовки вью (иначе фоновый опрос сбрасывал формы)
   document.getElementById("uiUserName").textContent = S.profile.name;
   document.getElementById("uiUserRole").textContent = S.profile.rank;
   document.getElementById("uiUserAvatar").textContent = S.profile.name.trim().charAt(0).toUpperCase();
-  renderNav();
-  renderView();
-  refetchReports(); // загрузка отчётов под новые права (профиль уже известен)
+  if (!appRendered) {
+    appRendered = true; // полный рендер интерфейса — один раз за вход
+    renderNav();
+    renderView();
+    refetchReports(); // загрузка отчётов под новые права (профиль уже известен)
+  }
   hideBootOverlay(); // данные загружены — снимаем оверлей и открываем готовый дашборд
+}
+
+/* ---------- Защита форм от фонового обновления (поллинга) ---------- */
+/* Пока пользователь заполняет форму / держит фокус в поле / открыта модалка —
+   фоновое обновление данных НЕ перерисовывает экран и не сбрасывает введённое. */
+const editingGuard = () => {
+  const ae = document.activeElement;
+  if (ae && !ae.disabled && ["INPUT", "TEXTAREA", "SELECT"].includes(ae.tagName)) return true;
+  if (document.getElementById("modalOverlay")) return true; // открыто модальное окно
+  return false;
+};
+// Экраны с формами: полный рендер запрещён всегда (только точечные обновления списков)
+const isFormView = () => ["fill", "users", "builder", "payroll"].includes(S.view);
+// Перерисовать вью, только если это не собьёт ввод пользователя
+const safeRenderView = () => {
+  if (!S.inApp || isFormView() || editingGuard()) return;
+  renderView();
+};
+
+/* Точечное обновление фонового списка сотрудников (справа от формы создания аккаунта) */
+function updateUsersTable() {
+  if (!S.inApp || S.view !== "users") return;
+  const wrap = document.querySelector("#views .table-wrap.cardify");
+  if (!wrap) return;
+  wrap.innerHTML = usersTableHtml(); // форму слева не трогаем
+  bindUsersTable();
 }
 
 /* ---------- Опрос сервера /api/db вместо onSnapshot ---------- */
@@ -295,8 +327,21 @@ const applyUsers = users => {
   if (S.sessionId) {
     const me = S.users.find(x => x.id === S.sessionId);
     if (me) {
+      if (!S.profile) {
+        // Первый вход / восстановление сессии — полный рендер интерфейса один раз
+        S.profile = me;
+        enterApp();
+        return;
+      }
+      // Фоновое обновление: профиль обновляем тихо, формы и вью НЕ трогаем
       S.profile = me;
-      enterApp();
+      if (document.getElementById("uiUserName").textContent !== me.name) {
+        document.getElementById("uiUserName").textContent = me.name;
+        document.getElementById("uiUserRole").textContent = me.rank;
+        document.getElementById("uiUserAvatar").textContent = me.name.trim().charAt(0).toUpperCase();
+      }
+      if (S.view === "users") updateUsersTable(); // фоновый список сотрудников справа
+      return;
     } else if (S.profile || S.inApp) {
       // Сессия есть, но профиль не найден (аккаунт удалён разработчиком)
       toast("Ваш аккаунт был удалён", "bad");
@@ -304,7 +349,6 @@ const applyUsers = users => {
       return;
     }
   }
-  if (S.inApp) renderView();
 };
 
 const applyMeta = async () => {
@@ -340,7 +384,8 @@ async function pollNow() {
     S.history = Array.isArray(history) ? history : [];
     applyReports(reports || []);
     await applyMeta();
-    if (S.inApp) renderView();
+    if (S.view === "users") updateUsersTable(); // фоновый список справа, форму не трогаем
+    safeRenderView(); // полный рендер — только если пользователь не в форме/вводе
   } catch (ex) {
     console.error("Ошибка опроса сервера:", ex?.code || ex?.message || ex);
     // Потеря сессии (токены/привязка uids) — возвращаем пользователя на экран входа
@@ -366,7 +411,7 @@ const applyReports = (rows) => {
     .sort((a, b) => (b.submittedAt || 0) - (a.submittedAt || 0));
   S.reportsLoaded = true;
   saveReportsMirror();
-  if (S.inApp) renderView();
+  safeRenderView(); // фильтры отчётов живут в window.__repFilter и переживают рендер
 };
 
 // Актуальная перезагрузка отчётов с сервера (после отправки/обработки отчёта)
@@ -394,7 +439,11 @@ function renderNav() {
 
   const nav = document.getElementById("navTabs");
   nav.innerHTML = tabs.map(t => `<button class="tab ${t.id === S.view ? "active" : ""}" data-view="${t.id}">${t.label}</button>`).join("");
-  nav.querySelectorAll(".tab").forEach(b => b.onclick = () => { S.view = b.dataset.view; renderNav(); renderView(); });
+  nav.querySelectorAll(".tab").forEach(b => b.onclick = () => {
+    S.view = b.dataset.view;
+    window.scrollTo({ top: 0 }); // заголовок раздела всегда виден под шапкой
+    renderNav(); renderView();
+  });
 
   // Мобильное меню (плитки в выдвижной панели) — рендерим тот же список вкладок
   const mnav = document.getElementById("mobileNav");
@@ -403,7 +452,9 @@ function renderNav() {
       `<button class="m-tile ${t.id === S.view ? "active" : ""}" data-view="${t.id}">${t.label}</button>`).join("");
     mnav.querySelectorAll(".m-tile").forEach(b => b.onclick = () => {
       closeMobileNav();
-      S.view = b.dataset.view; renderNav(); renderView();
+      S.view = b.dataset.view;
+      window.scrollTo({ top: 0 }); // заголовок раздела всегда виден под шапкой
+      renderNav(); renderView();
     });
   }
 }
@@ -545,7 +596,11 @@ function viewDash() {
 }
 
 function bindDash() {
-  document.querySelectorAll("[data-go]").forEach(b => b.onclick = () => { S.view = b.dataset.go; renderNav(); renderView(); });
+  document.querySelectorAll("[data-go]").forEach(b => b.onclick = () => {
+    S.view = b.dataset.go;
+    window.scrollTo({ top: 0 }); // заголовок раздела всегда виден под шапкой
+    renderNav(); renderView();
+  });
 }
 
 /* ---------- Отчёты ---------- */
@@ -888,7 +943,14 @@ function viewUsers() {
       <div id="userError" class="form-error" hidden></div>
     </form>
     <div class="glass table-wrap cardify">
-      <table>
+      ${usersTableHtml()}
+    </div>
+  </div>`;
+}
+
+/* Разметка списка сотрудников — общая для рендера вью и фоновых обновлений */
+function usersTableHtml() {
+  return `<table>
         <thead><tr><th>Сотрудник</th><th>Логин</th><th>Доступы</th><th></th></tr></thead>
         <tbody>
           ${S.users.map(u => `<tr>
@@ -899,9 +961,7 @@ function viewUsers() {
           </tr>`).join("")}
         </tbody>
       </table>
-      <div class="hint" style="padding:12px 14px;border-top:1px solid var(--stroke)">Сотрудники с ролью «Руководство» всегда могут одобрять/отклонять отчёты. Разработчик имеет все доступы.</div>
-    </div>
-  </div>`;
+      <div class="hint" style="padding:12px 14px;border-top:1px solid var(--stroke)">Сотрудники с ролью «Руководство» всегда могут одобрять/отклонять отчёты. Разработчик имеет все доступы.</div>`;
 }
 
 function bindUsers() {
@@ -934,7 +994,7 @@ function bindUsers() {
       // Мгновенно обновляем локальный список, чтобы новый аккаунт был виден без ожидания опроса
       try {
         S.users = await dbCall({ op: "list", col: "users" });
-        if (S.inApp) renderView();
+        updateUsersTable(); // точечно: только список справа, форма и её поля не тронуты
       } catch { /* цикл опроса обновит список позже */ }
       e.target.reset();
     } catch (ex) {
@@ -946,12 +1006,16 @@ function bindUsers() {
     submit.innerHTML = original;
   });
 
+  bindUsersTable();
+}
+/* Перепривязка обработчиков фонового списка сотрудников (после точечного обновления) */
+function bindUsersTable() {
   document.querySelectorAll("[data-del-u]").forEach(b => b.onclick = async () => {
     const u = S.users.find(x => x.id === b.dataset.delU);
     if (!u) return;
     if (u.role === "developer") { toast("Нельзя удалить аккаунт разработчика", "bad"); return; }
     try {
-      await dbCall({ op: "delete", col: "users", id: u.id }); // права проверяет сервер
+      await dbCall({ op: "delete", col: "users", id: u.id });
       toast(`Аккаунт «${u.name}» удалён`, "bad");
     } catch (ex) { toast(authErrorRu(ex), "bad"); }
   });
@@ -1088,7 +1152,7 @@ function viewPtd() {
   <div class="glass card">
     <div class="fb-toolbar">
       <label class="field" style="flex:2;min-width:220px;margin:0"><span>Поиск по никнейму</span>
-        <input id="ptdSearch" type="text" placeholder="Начните вводить ник…"></label>
+        <input id="ptdSearch" type="text" placeholder="Начните вводить ник…" value="${esc(S.ptd.q || "")}"></label>
       <label class="field" style="flex:1;min-width:180px;margin:0"><span>Звание</span>
         <select id="ptdRank"><option value="">Все звания</option></select></label>
       <button class="btn" id="ptdRefresh" title="Обновить данные из таблицы">⟳ Обновить</button>
@@ -1099,8 +1163,8 @@ function viewPtd() {
 
 function bindPtd() {
   document.getElementById("ptdRefresh").onclick = () => fetchPtdStaff(true);
-  document.getElementById("ptdSearch").oninput = renderPtdBody;
-  document.getElementById("ptdRank").onchange = renderPtdBody;
+  document.getElementById("ptdSearch").oninput = e => { S.ptd.q = e.target.value; renderPtdBody(); };
+  document.getElementById("ptdRank").onchange = e => { S.ptd.rankSel = e.target.value; renderPtdBody(); };
   if (S.ptd.status === "idle") fetchPtdStaff();
   else renderPtdBody();
 }
@@ -1108,7 +1172,7 @@ function bindPtd() {
 function ptdRankOptions() {
   const sel = document.getElementById("ptdRank");
   if (!sel) return;
-  const cur = sel.value;
+  const cur = S.ptd.rankSel || sel.value;
   const ranks = [...new Set(S.ptd.rows.map(r => r.rank))].sort((a, b) => a.localeCompare(b, "ru"));
   sel.innerHTML = `<option value="">Все звания</option>` + ranks.map(r => `<option value="${esc(r)}">${esc(r)}</option>`).join("");
   if (ranks.includes(cur)) sel.value = cur;
@@ -1143,8 +1207,8 @@ function renderPtdBody() {
   }
 
   ptdRankOptions();
-  const q = (document.getElementById("ptdSearch")?.value || "").trim().toLowerCase();
-  const rankSel = document.getElementById("ptdRank")?.value || "";
+  const q = String(S.ptd.q || "").trim().toLowerCase();
+  const rankSel = S.ptd.rankSel || "";
   const list = S.ptd.rows.filter(r =>
     (!q || r.nick.toLowerCase().includes(q)) && (!rankSel || r.rank === rankSel));
   if (head) head.textContent = list.length === S.ptd.rows.length
@@ -1247,13 +1311,13 @@ function viewLogs() {
   <div class="glass card">
     <div class="fb-toolbar">
       <label class="field" style="flex:2;min-width:220px;margin:0"><span>Поиск по нику</span>
-        <input id="logsSearch" type="text" placeholder="Инициатор или сотрудник…"></label>
+        <input id="logsSearch" type="text" placeholder="Инициатор или сотрудник…" value="${esc(S.logs.q || "")}"></label>
       <label class="field" style="flex:1;min-width:190px;margin:0"><span>Тип действия</span>
         <select id="logsType">
-          <option value="">Все действия</option>
-          <option value="rank">Изменение ранга</option>
-          <option value="invite">Принятие</option>
-          <option value="fire">Увольнение</option>
+          <option value="" ${S.logs.typeSel === "" ? "selected" : ""}>Все действия</option>
+          <option value="rank" ${S.logs.typeSel === "rank" ? "selected" : ""}>Изменение ранга</option>
+          <option value="invite" ${S.logs.typeSel === "invite" ? "selected" : ""}>Принятие</option>
+          <option value="fire" ${S.logs.typeSel === "fire" ? "selected" : ""}>Увольнение</option>
         </select></label>
       <button class="btn" id="logsRefresh" title="Запросить свежие данные с сервера">⟳ Обновить</button>
     </div>
@@ -1263,8 +1327,8 @@ function viewLogs() {
 
 function bindLogs() {
   document.getElementById("logsRefresh").onclick = () => fetchLogs(true);
-  document.getElementById("logsSearch").oninput = () => { S.logs.page = 1; renderLogsBody(); };
-  document.getElementById("logsType").onchange = () => { S.logs.page = 1; renderLogsBody(); };
+  document.getElementById("logsSearch").oninput = e => { S.logs.page = 1; S.logs.q = e.target.value; renderLogsBody(); };
+  document.getElementById("logsType").onchange = e => { S.logs.page = 1; S.logs.typeSel = e.target.value; renderLogsBody(); };
   if (S.logs.status === "idle") fetchLogs();
   else renderLogsBody();
 }
@@ -1298,8 +1362,8 @@ function renderLogsBody() {
   }
 
   // Фильтры: поиск по нику (инициатор + сотрудник) и тип действия — по ВСЕМУ загруженному массиву
-  const q = (document.getElementById("logsSearch")?.value || "").trim().toLowerCase();
-  const type = document.getElementById("logsType")?.value || "";
+  const q = String(S.logs.q || "").trim().toLowerCase();
+  const type = S.logs.typeSel || "";
   const list = S.logs.rows.filter(r =>
     (!q || r.who.toLowerCase().includes(q) || r.whom.toLowerCase().includes(q)) &&
     (!type || (type === "rank" && isRankAction(r.act)) ||

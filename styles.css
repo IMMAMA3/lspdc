@@ -26,6 +26,10 @@ body{
 }
 ::selection{background:rgba(139,92,246,.45)}
 .hidden{display:none!important}
+/* Запрет горизонтального выхода контента за экран (clip не ломает position:sticky) */
+html,body{overflow-x:clip}
+/* Якоря и восстановление прокрутки: заголовки разделов не заезжают под шапку */
+html{scroll-padding-top:120px}
 .muted{color:var(--muted)}
 .grad-text{
   background:linear-gradient(92deg,#7dd3fc,#a78bfa 45%,#f0abfc);
@@ -128,7 +132,8 @@ body{
   width:38px;height:38px;border-radius:12px;display:grid;place-items:center;font-weight:800;
   background:linear-gradient(135deg,#06b6d4,#8b5cf6);box-shadow:inset 0 0 0 1px rgba(255,255,255,.3);
 }
-.content{width:min(1440px,calc(100% - 28px));margin:22px auto 60px;display:grid;gap:18px}
+/* Отступ сверху учитывает высоту липкой шапки — заголовки разделов всегда полностью видны */
+.content{width:min(1440px,calc(100% - 28px));margin:26px auto 60px;display:grid;gap:18px;padding-top:10px}
 
 /* ---------- Кнопки ---------- */
 .btn{
@@ -172,7 +177,7 @@ select option{background:#101735}
 .check-row input{width:17px;height:17px;accent-color:#8b5cf6}
 
 /* ---------- Заголовки страниц, сетки ---------- */
-.page-head{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap}
+.page-head{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;scroll-margin-top:120px}
 .page-head h2{font-size:22px}
 .grid{display:grid;gap:14px}
 .grid-3{grid-template-columns:repeat(auto-fit,minmax(220px,1fr))}
