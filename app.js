@@ -47,9 +47,16 @@ const PTD_CACHE_KEY = "lspd_ptd_cache_v3";
 const PTD_CACHE_TTL = 5 * 60 * 1000; // 5 минут
 
 // ---------- Логи LSPD (живой журнал с прокси-сервера Saint-Louis) ----------
-const LOGS_URL = "https://evolve-logs.sstecno51.workers.dev/?length=250";
+const LOGS_URL = "https://evolve-logs.sstecno51.workers.dev/"; // без length — воркер отдаёт все логи LSPD
 const LOGS_CACHE_KEY = "lspd_logs_cache_v1";
 const LOGS_CACHE_TTL = 2 * 60 * 1000; // 2 минуты
+const LOGS_PAGE_SIZE = 50;            // записей на страницу таблицы
+
+// "26.12.26 15:42" -> timestamp (для сортировки новых сверху); нераспознанное — в конец
+const logDateVal = d => {
+  const m = /^(\d{2})\.(\d{2})\.(\d{2}) (\d{2}):(\d{2})$/.exec(String(d || "").trim());
+  return m ? new Date(2000 + +m[3], +m[2] - 1, +m[1], +m[4], +m[5]).getTime() : 0;
+};
 
 // Иерархия званий PTD (индекс = старшинство; неизвестные звания идут в конец)
 const PTD_RANK_ORDER = [
@@ -66,7 +73,7 @@ const S = {
   users: [], form: null, payouts: {}, reports: [], balances: {}, history: [],
   integrations: {},
   ptd: { rows: [], status: "idle", error: null, loadedAt: 0 }, // состав PTD (кэш Google Таблицы)
-  logs: { rows: [], status: "idle", error: null, loadedAt: 0 }, // живой журнал LSPD (прокси Saint-Louis)
+  logs: { rows: [], status: "idle", error: null, loadedAt: 0, page: 1 }, // живой журнал LSPD (прокси Saint-Louis)
   view: "dash", inApp: false,
 };
 
@@ -1019,6 +1026,8 @@ async function fetchLogs(force = false) {
         newR:  logStrip(r[5]),  // [5] Новый ранг
         why:   logStrip(r[6]),  // [6] Причина
       }));
+    // Сортировка по дате строго от новых к старым
+    rows.sort((a, b) => logDateVal(b.date) - logDateVal(a.date));
     S.logs = { rows, status: "ready", error: null, loadedAt: Date.now() };
     try { sessionStorage.setItem(LOGS_CACHE_KEY, JSON.stringify({ ts: S.logs.loadedAt, rows })); } catch { }
   } catch (ex) {
@@ -1052,8 +1061,8 @@ function viewLogs() {
 
 function bindLogs() {
   document.getElementById("logsRefresh").onclick = () => fetchLogs(true);
-  document.getElementById("logsSearch").oninput = renderLogsBody;
-  document.getElementById("logsType").onchange = renderLogsBody;
+  document.getElementById("logsSearch").oninput = () => { S.logs.page = 1; renderLogsBody(); };
+  document.getElementById("logsType").onchange = () => { S.logs.page = 1; renderLogsBody(); };
   if (S.logs.status === "idle") fetchLogs();
   else renderLogsBody();
 }
@@ -1086,7 +1095,7 @@ function renderLogsBody() {
     return;
   }
 
-  // Фильтры: поиск по нику (инициатор + сотрудник) и тип действия
+  // Фильтры: поиск по нику (инициатор + сотрудник) и тип действия — по ВСЕМУ загруженному массиву
   const q = (document.getElementById("logsSearch")?.value || "").trim().toLowerCase();
   const type = document.getElementById("logsType")?.value || "";
   const list = S.logs.rows.filter(r =>
@@ -1094,14 +1103,20 @@ function renderLogsBody() {
     (!type || (type === "rank" && isRankAction(r.act)) ||
              (type === "invite" && isInviteAction(r.act)) ||
              (type === "fire" && isFireAction(r.act))));
-  if (head) head.textContent = list.length === S.logs.rows.length
-    ? `${S.logs.rows.length} записей`
-    : `${list.length} из ${S.logs.rows.length}`;
+
+  // Счётчик сверху — реальное общее число полученных записей (data.length)
+  if (head) head.textContent = `${S.logs.rows.length} записей`;
+
+  // Пагинация: показываем по 50 записей, фильтры считаются по всему массиву
+  const pages = Math.max(1, Math.ceil(list.length / LOGS_PAGE_SIZE));
+  S.logs.page = Math.min(Math.max(1, S.logs.page || 1), pages);
+  const start = (S.logs.page - 1) * LOGS_PAGE_SIZE;
+  const shown = list.slice(start, start + LOGS_PAGE_SIZE);
 
   box.innerHTML = `<div class="glass table-wrap">${
-    list.length ? `<table>
+    shown.length ? `<table>
       <thead><tr><th>Дата</th><th>Инициатор</th><th>Сотрудник</th><th>Действие</th><th>Изменение ранга</th><th>Причина</th></tr></thead>
-      <tbody>${list.map(r => `<tr>
+      <tbody>${shown.map(r => `<tr>
         <td class="muted" style="white-space:nowrap">${esc(r.date)}</td>
         <td><b>${esc(r.who)}</b></td>
         <td><b>${esc(r.whom)}</b></td>
@@ -1110,7 +1125,18 @@ function renderLogsBody() {
         <td class="muted">${esc(r.why || "—")}</td>
       </tr>`).join("")}</tbody></table>`
     : `<div class="empty">${S.logs.rows.length ? "Ничего не найдено — измените поиск или фильтр 🔍" : "Журнал пока пуст"}</div>`}</div>
-  <div class="glass card hint">Живой журнал действий организации с сервера Saint-Louis (последние 250 записей, из них показываются LSPD). Кэшируется на 2 минуты; обновить вручную — кнопка «⟳ Обновить».</div>`;
+  ${pages > 1 || list.length !== S.logs.rows.length ? `<div class="glass card" style="display:flex;gap:10px;align-items:center;justify-content:center;flex-wrap:wrap">
+    <button class="btn btn-sm" id="logsPrev" ${S.logs.page <= 1 ? "disabled" : ""}>← Назад</button>
+    <span class="chip rank">Стр. ${S.logs.page} из ${pages}</span>
+    <span class="hint">Найдено: ${list.length} из ${S.logs.rows.length}</span>
+    <button class="btn btn-sm" id="logsNext" ${S.logs.page >= pages ? "disabled" : ""}>Вперёд →</button>
+  </div>` : ""}
+  <div class="glass card hint">Живой журнал действий организации с сервера Saint-Louis (все логи LSPD, отсортированы от новых к старым). Поиск и фильтры работают по всему массиву; в таблице — по 50 записей на страницу. Кэшируется на 2 минуты; обновить вручную — кнопка «⟳ Обновить».</div>`;
+
+  const prev = document.getElementById("logsPrev");
+  const next = document.getElementById("logsNext");
+  if (prev) prev.onclick = () => { S.logs.page--; renderLogsBody(); };
+  if (next) next.onclick = () => { S.logs.page++; renderLogsBody(); };
 }
 
 /* ---------- Выплаты и баланс ---------- */
