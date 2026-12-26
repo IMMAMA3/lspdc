@@ -202,8 +202,11 @@ function initAuth() {
 }
 
 function doLogout() {
+  if (reportsUnsub) { reportsUnsub(); reportsUnsub = null; } // отписка отчётов прежнего пользователя
   S.sessionId = null;
   S.profile = null;
+  S.reports = [];
+  S.reportsLoaded = false;
   localStorage.removeItem(SESSION_KEY);
   showAuth();
 }
@@ -277,6 +280,7 @@ function enterApp() {
   document.getElementById("uiUserAvatar").textContent = S.profile.name.trim().charAt(0).toUpperCase();
   renderNav();
   renderView();
+  ensureReportsSub(); // подписка отчётов (профиль уже известен — правила пропустят запрос)
   hideBootOverlay(); // данные загружены — снимаем оверлей и открываем готовый дашборд
 }
 
@@ -320,29 +324,59 @@ function subscribeAll() {
     if (S.inApp) renderView();
   }));
 
-  subs.push(onSnapshot(collection(fdb, "reports"), ds => {
-    // Простой запрос без orderBy/where — не зависит от составных индексов Firestore.
-    // Сортировка «от новых к старым» — на клиенте.
-    S.reports = ds.docs.map(d => ({ id: d.id, ...d.data() }))
-      .sort((a, b) => (b.submittedAt || 0) - (a.submittedAt || 0));
-    S.reportsLoaded = true;
-    saveReportsMirror(); // актуальные счётчики — в localStorage
+  subs.push(onSnapshot(query(collection(fdb, "history"), orderBy("at", "desc"), limit(200)), ds => {
+    S.history = ds.docs.map(d => ({ id: d.id, ...d.data() }));
     if (S.inApp) renderView();
-  }, err => {
-    console.error("Ошибка загрузки отчётов (onSnapshot reports):", err);
-    toast("Не удалось загрузить отчёты: " + (err?.code || err?.message || "ошибка базы"), "bad");
   }));
+
+  // Отчёты подписываются отдельно — когда известен профиль (см. ensureReportsSub),
+  // т.к. правила Firestore требуют фильтра по своему instructorId
 
   subs.push(onSnapshot(collection(fdb, "balances"), ds => {
     S.balances = {};
     ds.docs.forEach(d => { S.balances[d.id] = d.data().amount || 0; });
     if (S.inApp) renderView();
   }));
+}
 
-  subs.push(onSnapshot(query(collection(fdb, "history"), orderBy("at", "desc"), limit(200)), ds => {
-    S.history = ds.docs.map(d => ({ id: d.id, ...d.data() }));
-    if (S.inApp) renderView();
-  }));
+/* ---------- Подписка и запросы отчётов (с учётом правил безопасности) ---------- */
+/* Правила /reports разрешают читать только свои отчёты (или все — при approve/edit_reports).
+   Поэтому для инструктора запрос ДОЛЖЕН содержать where instructorId == myId — иначе
+   permission-denied. Фильтр по одному полю без orderBy не требует составного индекса. */
+function reportsQuery() {
+  if (can("approve") || can("edit_reports")) return collection(fdb, "reports");
+  return query(collection(fdb, "reports"), where("instructorId", "==", myId()));
+}
+
+const applyReports = (docs, source) => {
+  S.reports = docs.map(d => ({ id: d.id, ...d.data() }))
+    .sort((a, b) => (b.submittedAt || 0) - (a.submittedAt || 0)); // сортировка на клиенте
+  S.reportsLoaded = true;
+  saveReportsMirror();
+  if (S.inApp) renderView();
+};
+
+let reportsUnsub = null;
+// Подписка включается один раз, когда профиль уже загружен (из enterApp)
+function ensureReportsSub() {
+  if (reportsUnsub || !S.profile) return;
+  reportsUnsub = onSnapshot(reportsQuery(), ds => {
+    applyReports(ds.docs, "snapshot");
+  }, err => {
+    console.error("Ошибка загрузки отчётов (onSnapshot reports):", err);
+    toast("Не удалось загрузить отчёты: " + (err?.code || err?.message || "ошибка базы"), "bad");
+  });
+}
+
+// Актуальная перезагрузка отчётов с сервера (простой запрос без orderBy — без составных индексов)
+async function refetchReports() {
+  try {
+    const snap = await getDocs(reportsQuery());
+    applyReports(snap.docs, "refetch");
+  } catch (ex) {
+    console.error("Ошибка перезагрузки отчётов:", ex);
+    /* onSnapshot-подписка догонит позже — не блокируем пользователя */
+  }
 }
 
 /* ---------- Навигация ---------- */
@@ -614,18 +648,8 @@ function bindFill() {
         answers, status: "pending", submittedAt: Date.now(),
         reviewedBy: null, reviewedAt: null, comment: "",
       });
-      // Принудительный рефетч с сервера (простой запрос без where/orderBy — без
-      // составных индексов, в обход локального кеша) + сортировка на клиенте
-      try {
-        const snap = await getDocs(collection(fdb, "reports"));
-        S.reports = snap.docs.map(d => ({ id: d.id, ...d.data() }))
-          .sort((a, b) => (b.submittedAt || 0) - (a.submittedAt || 0));
-        S.reportsLoaded = true;
-        saveReportsMirror();
-      } catch (ex) {
-        console.error("Ошибка перезагрузки отчётов после отправки:", ex);
-        /* onSnapshot-подписка догонит позже — не блокируем пользователя */
-      }
+      // Принудительный рефетч с сервера (запрос по правилам безопасности, в обход кеша)
+      await refetchReports();
       toast("Отчёт отправлен на рассмотрение!", "ok");
       S.view = "reports"; renderNav(); renderView();
     } catch (ex) { toast(authErrorRu(ex), "bad"); }
