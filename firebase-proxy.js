@@ -180,8 +180,14 @@ if (typeof globalThis.XMLHttpRequest === "function") {
  * с прокси режим Firestore, если потоковые соединения нестабильны).
  */
 export function firestoreSettings() {
-  const s = {};
-  if (firebaseConfig?.proxyForceLongPolling) s.experimentalForceLongPolling = true;
+  // Автодетект long polling: стандартные WebChannel-соединения часто зависают
+  // на мобильном интернете и через некоторые VPN
+  const s = { experimentalAutoDetectLongPolling: true };
+  if (firebaseConfig?.proxyForceLongPolling) {
+    // Жёсткий long polling (опции SDK взаимоисключающие — оставляем только его)
+    delete s.experimentalAutoDetectLongPolling;
+    s.experimentalForceLongPolling = true;
+  }
   return s;
 }
 

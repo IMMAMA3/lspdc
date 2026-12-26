@@ -8,7 +8,7 @@ import { firebaseConfig } from "./firebase-config.js";
 import { firestoreSettings, apiUrl } from "./firebase-proxy.js";
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import {
-  getAuth, onAuthStateChanged, signInAnonymously,
+  getAuth, onAuthStateChanged, signInAnonymously, signOut,
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 import {
   initializeFirestore, doc, getDoc, setDoc, updateDoc, deleteDoc, addDoc,
@@ -175,12 +175,24 @@ function initAuth() {
     submit.disabled = true;
     submit.innerHTML = "⏳ Вход...";
     try {
+      // Сброс зависших/битых старых сессий перед ручным входом
+      const staleKey = localStorage.getItem(SESSION_KEY);
+      localStorage.removeItem(SESSION_KEY);
+      S.sessionId = null;
+      S.profile = null;
       // Мобильные клавиатуры часто добавляют пробел после автоподстановки — обрезаем
       const login = document.getElementById("loginLogin").value.trim();
       const passRaw = document.getElementById("loginPass").value;
       const pass = passRaw.trim();
-      // Цепочка signInAnonymously → поиск в users → запись uids/{uid} с ретраями
+      // Этап 1: подключение анонимной сессии (на кнопке видно, если застряло)
+      submit.innerHTML = "🔌 Подключение...";
+      if (staleKey && auth.currentUser) {
+        // Старая связка сессии с профилем могла зависнуть — анонимную сессию пересоздаём с нуля
+        try { await withTimeout(signOut(auth), 4000); } catch { }
+      }
       const anonUser = await waitAnon();
+      // Этап 2: проверка логина/пароля в базе
+      submit.innerHTML = "🔎 Проверка данных...";
       const doChain = async () => {
         const q = query(collection(fdb, "users"), where("login", "==", login));
         let hit = (await getDocs(q)).docs[0];
@@ -205,7 +217,7 @@ function initAuth() {
         await setDoc(doc(fdb, "uids", anonUser.uid), { userId: hit.id });
         return { hit, data };
       };
-      const { hit, data } = await withRetry(doChain);
+      const { hit, data } = await withTimeout(doChain(), 6000);
       // Сессия записывается гарантированно и синхронно — мгновенный вход в кабинет
       localStorage.setItem(SESSION_KEY, hit.id);
       S.sessionId = hit.id;
@@ -229,20 +241,32 @@ function initAuth() {
 /* ---------- Распознавание сетевых/правовых сбоев базы ---------- */
 /* Эти ошибки НЕ означают «неверный пароль» — их нельзя маскировать сообщением
    о неправильных данных, иначе пользователь зря перебирает верные логины. */
+/* Жёсткий таймаут на промис: если сервер завис (VPN/слабый мобильный интернет),
+   не ждём вечно — через `ms` отбиваемся с кодом deadline-exceeded */
+function withTimeout(promise, ms = 6000) {
+  return Promise.race([
+    Promise.resolve(promise),
+    new Promise((_, reject) => setTimeout(() =>
+      reject(Object.assign(new Error("Сервер долго отвечает."), { code: "deadline-exceeded" })), ms)),
+  ]);
+}
+
 const DB_ERR_RU = {
   "network-request-failed": "Сбой соединения с базой. Проверьте интернет и попробуйте ещё раз.",
   "unavailable": "База временно недоступна (холодный старт сервера). Пробуем ещё раз…",
-  "deadline-exceeded": "База не ответила вовремя (таймаут). Попробуйте ещё раз.",
+  "deadline-exceeded": "Сервер долго отвечает. Проверьте интернет или отключите VPN и нажмите Войти снова",
   "internal": "Внутренняя ошибка базы. Попробуйте ещё раз.",
   "resource-exhausted": "Слишком много запросов к базе. Подождите немного и попробуйте снова.",
   "permission-denied": "База отклонила запрос (permission-denied). Сообщите разработчику.",
 };
+/* deadline-exceeded (жёсткий таймаут) НЕ ретраится автоматически — пользователь
+   сразу видит понятное сообщение и разблокированную кнопку */
 const DB_RETRY_CODES = new Set([
-  "network-request-failed", "unavailable", "deadline-exceeded", "internal", "resource-exhausted",
+  "network-request-failed", "unavailable", "internal", "resource-exhausted",
 ]);
 const isDbFail = ex => {
   const c = String(ex?.code || "");
-  return DB_RETRY_CODES.has(c) || c === "permission-denied" || ex instanceof TypeError; // TypeError = fetch failed
+  return DB_RETRY_CODES.has(c) || c === "permission-denied" || c === "deadline-exceeded" || ex instanceof TypeError; // TypeError = fetch failed
 };
 const dbFailRu = ex => DB_ERR_RU[String(ex?.code)] || `Сбой соединения с базой${ex?.message ? ` (${ex.message})` : ""}. Попробуйте ещё раз.`;
 
@@ -274,14 +298,24 @@ function doLogout() {
 }
 
 /* Гарантирует анонимную сессию Firebase (нужна для правил безопасности).
-   На мобильном интернете / холодном старте прокси: до 3 попыток с паузой 700 мс. */
-function waitAnon() {
+   Жёсткий таймаут 6 с на попытку (VPN/слабый интернет), до 3 попыток с паузой 700 мс.
+   Перед повторной попыткой зависшая анонимная сессия сбрасывается (signOut) —
+   старый зависший токен не блокирует новый вход. */
+function waitAnon(timeoutMs = 6000) {
   const attempt = () => new Promise((resolve, reject) => {
-    if (auth.currentUser) { resolve(auth.currentUser); return; }
-    const unsub = onAuthStateChanged(auth, u => {
-      if (u) { unsub(); resolve(u); }
-    });
-    signInAnonymously(auth).catch(e => { unsub(); reject(e); });
+    let settled = false;
+    let timer = null;
+    const finish = (fn, arg) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      try { unsub(); } catch { }
+      fn(arg);
+    };
+    const unsub = onAuthStateChanged(auth, u => { if (u) finish(resolve, u); });
+    timer = setTimeout(() =>
+      finish(reject, Object.assign(new Error("Сервер долго отвечает."), { code: "deadline-exceeded" })), timeoutMs);
+    signInAnonymously(auth).catch(e => finish(reject, e));
   });
   return (async () => {
     let lastErr = null;
@@ -289,9 +323,14 @@ function waitAnon() {
       try { return await attempt(); }
       catch (e) {
         lastErr = e;
-        const retryable = DB_RETRY_CODES.has(String(e?.code || "")) || e instanceof TypeError
-          || String(e?.code || "").includes("network") || String(e?.code || "").includes("operation");
-        if (retryable && i < 2) { await new Promise(r => setTimeout(r, 700)); continue; }
+        const c = String(e?.code || "");
+        const retryable = DB_RETRY_CODES.has(c) || e instanceof TypeError || c.includes("network") || c.includes("operation");
+        if (retryable && i < 2) {
+          // Переинициализация анонимной сессии с нуля — сбрасываем возможный зависший токен
+          if (auth.currentUser) { try { await withTimeout(signOut(auth), 4000); } catch { } }
+          await new Promise(r => setTimeout(r, 700));
+          continue;
+        }
         throw e;
       }
     }
