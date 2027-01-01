@@ -75,7 +75,7 @@ export const PREFIX_DEFAULTS: Record<string, PrefixDesign> = {
   },
   developer: {
     text: POSITIONS.developer.title, icon: "terminal",
-    color: "#FFFFFF", from: "#7C3AED", to: "#DB2777",
+    color: "#E6EAF2", from: "#6F55B8", to: "#9C5480",
     glow: 70, shine: true, pulse: true,
   },
 };
