@@ -375,14 +375,93 @@ function permSet(p, matrix) {
 const canPerm = (p, perm, matrix) => permSet(p, matrix).has(perm);
 const legacyPerm = (p, name) => !!p && (positionOf(p) === "developer" || p?.perms?.[name] === true);
 
-/* Сессия = uids/{localId} -> userId -> профиль + актуальная матрица прав */
-async function getSession(db) {
-  const bind = await db.get(`uids/${db.localId}`).catch(() => null);
-  const userId = bind?.userId || "";
+/* ============================================================
+   Долгоживущая сессия (30 дней) — HMAC-токен поверх Firebase-сессии.
+   Firebase idToken живёт 1 час, анонимная сессия может смениться при
+   обновлении токена → без этого токена «сессия истекала» сама по себе.
+   Секрет детерминированный (на базе конфига проекта) — не требует env,
+   поэтому не бывает «несовпадения JWT_SECRET» между деплоями.
+   ============================================================ */
+const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 дней
+const SESSION_SECRET = "lspd-session-v1|" + String(firebaseConfig.projectId || "lspd-center") + "|" + String(firebaseConfig.apiKey || "");
+
+const b64uEnc = s => btoa(unescape(encodeURIComponent(s))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+const b64uDec = t => decodeURIComponent(escape(atob(String(t).replace(/-/g, "+").replace(/_/g, "/").replace(/=+$/, ""))));
+
+/* Токен сессии: { uid, nickname, login, role, exp } + HMAC-подпись */
+async function signSession(user) {
+  const payload = {
+    uid: user.id,
+    nickname: user.nickname || user.name || "",
+    login: user.login || user.email || "",
+    role: positionOf(user),
+    exp: Date.now() + SESSION_TTL_MS,
+  };
+  const body = b64uEnc(JSON.stringify(payload));
+  return `${body}.${await hmacHex(`session:${SESSION_SECRET}:${body}`)}`;
+}
+
+async function readSessionToken(token) {
+  const [body, mac] = String(token || "").split(".");
+  if (!body || !mac) return null;
+  const expected = await hmacHex(`session:${SESSION_SECRET}:${body}`);
+  if (expected !== mac) return null;                    // подпись не сходится
+  try {
+    const p = JSON.parse(b64uDec(body));
+    if (!p || !p.uid) return null;
+    if (Number(p.exp) <= Date.now()) return null;       // срок истёк (30 дней)
+    return p;
+  } catch { return null; }
+}
+
+/* Чтение с ретраем: сбой Firestore не должен выглядеть как «нет сессии» */
+async function readWithRetry(db, path, attempts = 2) {
+  let last = null;
+  for (let i = 0; i < attempts; i++) {
+    try { return await db.get(path); } catch (ex) { last = ex; }
+  }
+  throw last || Object.assign(new Error("Firestore недоступен"), { code: "unavailable" });
+}
+
+/* Сессия = uids/{localId} -> userId -> профиль + актуальная матрица прав.
+   Если привязка потеряна (обновился anon-сеанс Firebase), но клиент прислал
+   валидный session-токен — привязка восстанавливается автоматически. */
+async function getSession(db, body = {}) {
+  let bind = null;
+  let bindError = null;
+  try { bind = await readWithRetry(db, `uids/${db.localId}`); }
+  catch (ex) { bindError = ex; }
+
+  const tokenUser = await readSessionToken(body?.session);
+  let userId = bind?.userId || "";
+
+  // 1) Привязки нет (новый anon-сеанс / чистый браузер) — пробуем по токену
+  if (!userId && tokenUser?.uid) {
+    await db.bind(tokenUser.uid).catch(() => { });
+    userId = tokenUser.uid;
+  }
+  // 2) Привязка указывает на удалённого пользователя — тоже лечим по токену
+  if (!userId && bindError?.code === "unavailable") {
+    // база не ответила — это НЕ потеря сессии, пусть клиент повторит
+    throw Object.assign(new Error("Firestore upstream timeout"), { code: "unavailable" });
+  }
   if (!userId) return { userId: "", profile: null, matrix: defaultMatrix() };
-  const profile = await db.get(`users/${userId}`).catch(() => null);
+
+  let profile = null;
+  try { profile = await readWithRetry(db, `users/${userId}`); }
+  catch { throw Object.assign(new Error("Firestore upstream timeout"), { code: "unavailable" }); }
+
+  if (!profile && tokenUser?.uid && tokenUser.uid !== userId) {
+    // битая привязка, но токен валиден → перепривязываемся к своему профилю
+    profile = await db.get(`users/${tokenUser.uid}`).catch(() => null);
+    if (profile) {
+      userId = tokenUser.uid;
+      await db.bind(userId).catch(() => { });
+    }
+  }
   if (!profile) return { userId, profile: null, matrix: defaultMatrix() };
-  const matrix = await loadMatrix(db);
+
+  const matrix = await loadMatrix(db).catch(() => defaultMatrix());
   return { userId, profile, matrix };
 }
 
@@ -455,7 +534,21 @@ async function opLogin(se, db, body) {
   // Обязательно: uids/{localId} = { userId } — связка сессии с профилем
   await db.bind(user.id);
   const matrix = await loadMatrix(db);
-  return okRes(profileView(user, matrix));
+  // nickname/login/role попадают в долгоживущий session-токен (30 дней)
+  return okRes({ ...profileView(user, matrix), session: await signSession(user) });
+}
+
+/* Проверка текущей сессии (аналог /api/auth/me): подтверждает долгоживущий
+   токен, при необходимости восстанавливает привязку uids и продлевает срок. */
+async function opSessionCheck(se, db, body) {
+  const payload = await readSessionToken(body?.session);
+  if (!payload) return errRes("unauthenticated", "Сессия недействительна. Войдите заново.", 401);
+  let profile = se.profile && se.profile.id === payload.uid ? se.profile : null;
+  if (!profile) profile = await db.get(`users/${payload.uid}`).catch(() => null);
+  if (!profile) return errRes("unauthenticated", "Аккаунт не найден. Войдите заново.", 401);
+  await db.bind(profile.id).catch(() => { });
+  const matrix = await loadMatrix(db).catch(() => defaultMatrix());
+  return okRes({ ...profileView(profile, matrix), session: await signSession(profile) });
 }
 
 async function opRegisterDev(se, db, body) {
@@ -483,7 +576,7 @@ async function opRegisterDev(se, db, body) {
   if (!rbac?.matrix) {
     await db.patch("rbac/roles", { matrix: defaultMatrix(), updatedAt: Date.now(), updatedBy: readableName(v.nick) });
   }
-  return okRes(profileView(created, await loadMatrix(db)));
+  return okRes({ ...profileView(created, await loadMatrix(db)), session: await signSession(created) });
 }
 
 const opSetupStatus = async (se, db) => {
@@ -1389,6 +1482,7 @@ const OPS = {
   login: opLogin, registerDev: opRegisterDev, setupStatus: opSetupStatus,
   list: opList, get: opGet, set: opSet, add: opAdd, update: opUpdate, delete: opDelete,
   staffCreate: opStaffCreate, staffUpdate: opStaffUpdate,
+  sessionCheck: opSessionCheck,
   review: opReview, deduct: opDeduct,
   academyCaptcha: opAcademyCaptcha, academyApply: opAcademyApply, academyStatus: opAcademyStatus,
   academyList: opAcademyList, academyReview: opAcademyReview,
@@ -1398,6 +1492,7 @@ const OPS = {
 const PUBLIC_OPS = new Set([
   "login", "registerDev", "setupStatus",
   "academyCaptcha", "academyApply", "academyStatus", "academyFormGet", // главная — без входа
+  "sessionCheck", // проверка/восстановление сессии по долгоживущему токену
 ]); // не требуют привязки uids
 
 const authOut = auth => ({ idToken: auth.idToken, refreshToken: auth.refreshToken, localId: auth.localId });
@@ -1425,7 +1520,11 @@ export default async function handler(request) {
   }
 
   try {
-    const se = await getSession(db);
+    const se = await getSession(db, body);
+    // База не ответила — это не потеря сессии: отдаём 502, клиент повторит сам
+    if (se.error === "unavailable") {
+      return json({ ...errRes("unavailable", "База временно недоступна. Повторяем…", 502), auth: authOut(auth) });
+    }
     if (!PUBLIC_OPS.has(body.op) && !se.profile) {
       return json({ ...errRes("unauthenticated", "Сессия не найдена. Войдите заново.", 401), auth: authOut(auth) });
     }
@@ -1445,6 +1544,7 @@ export default async function handler(request) {
       "deadline-exceeded": "Сервер долго отвечает. Проверьте интернет или VPN и попробуйте снова.",
       "network-request-failed": "Сбой соединения с базой. Проверьте интернет.",
       "resource-exhausted": "Слишком много запросов. Подождите немного.",
+      "unavailable": "База временно недоступна. Повторяем…",
       "unauthenticated": "Сессия истекла. Войдите заново.",
       "permission-denied": "База отклонила запрос (permission-denied). Сообщите разработчику.",
     };
