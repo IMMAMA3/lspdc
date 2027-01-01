@@ -23,9 +23,8 @@ const LOGS_FALLBACK_URL = String(appConfig?.logsFallbackUrl || "").trim().replac
   ? String(appConfig.logsFallbackUrl).trim().replace(/\/+$/, "") + "/" : "";
 
 /* ---------- Слой данных: /api/db (таймаут 8 с, до 2 авто-ретраев) ---------- */
-/* Сессия — подписанный сервером токен на 30 дней: сторонних сервисов нет,
-   сервер продлевает его при входе и проверке сессии, поэтому «Сессия истекла»
-   не появляется у активных пользователей. */
+/* Сессия — подписанный сервером БЕССРОЧНЫЙ токен: срок годности не проверяется,
+   cookie живёт 10 лет, авторизация держится до нажатия кнопки «Выйти». */
 const SESSION_TOKEN_KEY = "lspd_session_token_v1";
 /* Устаревшие/конфликтующие ключи (включая токены прежней Firebase-версии) */
 const LEGACY_AUTH_KEYS = ["lspd_session", "lspd_session_v1", "lspd_token", "lspd_user", "lspd_profile", "token", "auth", "lspd_auth_v1"];
@@ -46,7 +45,7 @@ async function dbCall(body, { timeout = 8000, retries = 2 } = {}) {
           method: "POST",
           headers: { "content-type": "application/json" },
           // долгоживущий токен прикладываем к КАЖДОМУ запросу — сервер сам
-          // проверит подпись и продлит срок действия
+          // проверит подпись (срок сессии не истекает)
           body: JSON.stringify({ ...body, session: body.session || loadSessionToken() }),
         }),
         new Promise((_, rej) => setTimeout(() =>
@@ -54,7 +53,7 @@ async function dbCall(body, { timeout = 8000, retries = 2 } = {}) {
       ]);
       if ([502, 503, 504].includes(resp.status) && i < retries) { await sleepMs(700); continue; }
       const json = await resp.json().catch(() => ({ ok: false, code: "internal", message: "Некорректный ответ сервера" }));
-      if (json.session) saveSessionToken(json.session); // продлённый токен на 30 дней
+      if (json.session) saveSessionToken(json.session); // актуальный токен сессии
       if (json.data?.session) saveSessionToken(json.data.session); // login / sessionCheck
       if (!json.ok) throw Object.assign(new Error(json.message || "Ошибка базы"), { code: json.code || "internal" });
       return json.data;
@@ -347,7 +346,7 @@ function initAuth() {
       submit.innerHTML = "🔌 Подключение...";
       submit.innerHTML = "🔎 Проверка данных...";
 
-      /* 2. Сервер проверяет пароль (scrypt), выдаёт токен сессии на 30 дней
+      /* 2. Сервер проверяет пароль (scrypt), выдаёт бессрочный токен сессии
             и возвращает профиль с актуальной матрицей прав */
       const profile = await dbCall({ op: "login", login, pass }, { timeout: 10000, retries: 0 });
       if (!profile?.id) throw Object.assign(new Error("Неверный логин или пароль."), { code: "WRONG_CREDS" });
@@ -385,8 +384,8 @@ function initAuth() {
 
 /* ---------- Сессия: проверка/самовосстановление и защита от ложных 401 ---------- */
 
-/* Проверка сессии по долгоживущему токену (аналог /api/auth/me).
-   Сервер продлевает токен и возвращает актуальный профиль. */
+/* Проверка сессии по бессрочному токену (аналог /api/auth/me).
+   Сервер возвращает актуальный профиль и токен. */
 async function sessionCheck() {
   const token = loadSessionToken();
   if (!token) return false;
@@ -405,18 +404,15 @@ async function sessionCheck() {
 }
 
 /* Единая точка обработки «сессия не найдена».
-   Возвращает true, если ошибку нужно ПРОИГНОРИРОВАТЬ (сессия жива/ещё прогревается). */
+   Возвращает true, если ошибку нужно ПРОИГНОРИРОВАТЬ (сессия жива/ещё прогревается).
+   Автологаут отключён: сессия бессрочная, из кабинета можно выйти только
+   кнопкой «Выйти» — фоновые 401 не выкидывают пользователя и не пугают тостом. */
 async function guardSession(ex) {
   if (ex?.code !== "unauthenticated") return true;      // не про сессию
   if (!S.sessionReady) return true;                     // инициализация ещё идёт
   if (Date.now() < S.authGraceUntil) return true;       // окно свежего логина (3 с)
-  const healed = await sessionCheck();                  // токен на 30 дней может всё починить
-  if (healed) return true;
-  S.authFailures += 1;
-  if (S.authFailures < 2) return true;                  // одиночный сбой не выкидывает
-  toast("Сессия истекла. Войдите заново.", "bad");
-  doLogout();
-  return false;
+  if (loadSessionToken()) await sessionCheck().catch(() => false); // тихо обновим профиль/токен
+  return true; // doLogout() вызывается только кнопкой «Выйти»
 }
 
 function doLogout() {
@@ -564,14 +560,8 @@ const applyUsers = users => {
       if (S.view === "users") updateUsersTable(); // фоновый список сотрудников справа
       return;
     } else if (S.profile || S.inApp) {
-      // Профиль не найден: сначала проверяем сессию (мог поменяться anon-сеанс),
-      // и только если токен не спас — считаем аккаунт удалённым
-      if (S.sessionOk || Date.now() < S.authGraceUntil) return;
-      sessionCheck().then(ok => {
-        if (ok) return;
-        toast("Ваш аккаунт был удалён", "bad");
-        doLogout();
-      });
+      // Профиль не найден в снимке (устаревшие данные/сбой) — из системы НЕ выкидываем:
+      // автовыход отключён, выйти можно только кнопкой «Выйти».
       return;
     }
   }
@@ -1453,7 +1443,8 @@ const skeletonRows = (cols = 4, rows = 4) => `
   </div>`;
 
 /* Разметка списка сотрудников — общая для рендера вью и фоновых обновлений.
-   Колонки строго: «Сотрудник» (nickname) и «Логин» (login). */
+   Колонки строго: «Сотрудник» (nickname) и «Логин» (login).
+   В колонке «Должность» — только бейдж: должность меняется кнопкой «Назначить» или ✏️. */
 function usersTableHtml() {
   if (!S.usersLoaded) return skeletonRows(4, 4);
   if (!S.users.length) return `<div class="empty">Сотрудников пока нет — создайте первый аккаунт 👤</div>`;
@@ -1466,8 +1457,7 @@ function usersTableHtml() {
         <span class="sub">${esc(u.name && u.name !== nickOf(u) ? u.name : (u.positionTitle || ""))}</span>
       </td>
       <td data-l="Логин"><code class="login-code">${esc(loginOf(u))}</code></td>
-      <td data-l="Должность">${posBadge(u)}${canEdit ? `<span class="sub" style="display:block;margin-top:6px">
-        <select data-pos-sel="${esc(u.id)}">${posOptionsHtml(isDev(), positionOf(u))}</select></span>` : ""}</td>
+      <td data-l="Должность">${posBadge(u)}</td>
       <td><div class="fb-toolbar">
         ${canEdit ? `<button class="btn btn-sm btn-ghost" data-staff-edit="${esc(u.id)}" title="Изменить ник / логин / пароль">✏️</button>
           <button class="btn btn-sm" data-pos-set="${esc(u.id)}">Назначить</button>` : ""}
@@ -1475,7 +1465,6 @@ function usersTableHtml() {
       </div></td>
     </tr>`;
   }).join("");
-  // проставляем выбранные значения в селекты
   return `<table>
       <thead><tr><th>Сотрудник</th><th>Логин</th><th>Должность</th><th>Действия</th></tr></thead>
       <tbody>${rows}</tbody>
@@ -1600,24 +1589,33 @@ function openStaffEdit(id) {
   };
 }
 
-/* Перепривязка обработчиков списка сотрудников (оптимистичные действия) */
-function bindUsersTable() {
-  document.querySelectorAll("[data-pos-set]").forEach(b => b.onclick = async () => {
-    const id = b.dataset.posSet;
-    const sel = document.querySelector(`[data-pos-sel="${id}"]`);
-    const u = S.users.find(x => x.id === id);
-    if (!sel || !u) return;
-    const role = sel.value;
-    if (role === positionOf(u)) return;
+/* Назначение должности: выбор в модальном окне (в строке таблицы дублирующего select нет) */
+function openPositionAssign(id) {
+  const u = S.users.find(x => x.id === id);
+  if (!u || !canManagePos(u)) return;
+  const current = positionOf(u);
+  openModal(`
+    <h3>Назначить должность</h3>
+    <div class="modal-sub">${posBadge(u)} · ${esc(nickOf(u))}</div>
+    <label class="field"><span>Новая должность</span>
+      <select id="posAssignSel">${posOptionsHtml(isDev(), current)}</select></label>
+    <div class="modal-actions">
+      <button class="btn btn-ghost" data-close>Отмена</button>
+      <button class="btn btn-primary shine" id="posAssignSave">Назначить</button>
+    </div>`);
+  const btn = document.getElementById("posAssignSave");
+  btn.onclick = async () => {
+    const role = document.getElementById("posAssignSel").value;
+    if (!role || role === current) { closeModal(); return; }
     const prev = { ...u };
     // Optimistic UI: должность меняется мгновенно, запрос уходит фоном
     Object.assign(u, {
       position: role, positionTitle: POSITIONS[role].title,
       rank: POSITIONS[role].title, positionLevel: POSITIONS[role].level,
     });
+    closeModal();
     updateUsersTable();
     toast(`«${nickOf(u)}» → ${POSITIONS[role].title}`, "ok");
-    b.disabled = true;
     try {
       const res = await dbCall({ op: "assignPosition", id, position: role }, { timeout: 10000, retries: 0 });
       if (res?.user) Object.assign(u, res.user);
@@ -1627,8 +1625,12 @@ function bindUsersTable() {
       updateUsersTable();
       toast(authErrorRu(ex), "bad");
     }
-    b.disabled = false;
-  });
+  };
+}
+
+/* Перепривязка обработчиков списка сотрудников (оптимистичные действия) */
+function bindUsersTable() {
+  document.querySelectorAll("[data-pos-set]").forEach(b => b.onclick = () => openPositionAssign(b.dataset.posSet));
   document.querySelectorAll("[data-staff-edit]").forEach(b => b.onclick = () => openStaffEdit(b.dataset.staffEdit));
   document.querySelectorAll("[data-del-u]").forEach(b => b.onclick = async () => {
     const u = S.users.find(x => x.id === b.dataset.delU);
@@ -2644,7 +2646,7 @@ if (S.sessionId) {
   document.getElementById("appScreen").classList.remove("hidden");
   document.getElementById("btnLogout").onclick = doLogout;
   showBootOverlay();
-  /* Сначала подтверждаем сессию по 30-дневному токену (сервер его продлевает),
+  /* Сначала подтверждаем сессию по бессрочному токену,
      затем запускаем опрос данных. */
   sessionCheck()
     .then(ok => { if (ok) enterApp(); })
