@@ -76,10 +76,9 @@
         <h1 class="grad-text" style="font-size:22px;text-align:center">Создание аккаунта разработчика</h1>
         <p class="muted" style="text-align:center">Доступно, только пока в системе нет ни одного аккаунта.</p>
         <form id="setupForm" style="display:grid;gap:14px" autocomplete="off">
-          <label class="field"><span>Логин</span><input id="sLogin" type="text" placeholder="например, dev" required></label>
+          <label class="field"><span>Игровой никнейм</span><input id="sNick" type="text" placeholder="Loys_Surolev" maxlength="41" required></label>
+          <label class="field"><span>Логин для входа</span><input id="sLogin" type="text" placeholder="loys" maxlength="32" required></label>
           <label class="field"><span>Пароль (мин. 6 символов)</span><input id="sPass" type="password" placeholder="••••••••" required></label>
-          <label class="field"><span>Имя (IC)</span><input id="sName" type="text" placeholder="Иван Петров" required></label>
-          <label class="field"><span>Звание</span><input id="sRank" type="text" value="Developer" required></label>
           <button class="btn btn-primary btn-block shine" type="submit">Создать аккаунт →</button>
           <div id="sErr" class="form-error" hidden></div>
         </form>`;
@@ -91,13 +90,15 @@
         btn.disabled = true;
         btn.textContent = "⏳ Создание...";
         try {
-          const login = document.getElementById("sLogin").value.trim();
+          const nickname = document.getElementById("sNick").value.trim().replace(/\s+/g, "_");
+          const login = document.getElementById("sLogin").value.trim().toLowerCase();
           const pass = document.getElementById("sPass").value.trim();
-          const name = document.getElementById("sName").value.trim();
-          const rank = document.getElementById("sRank").value.trim() || "Developer";
+          if (!/^[A-Za-zА-Яа-яЁё]{2,20}[_ ][A-Za-zА-Яа-яЁё]{2,20}$/.test(nickname))
+            throw new Error("Игровой никнейм — формат «Имя_Фамилия», например Loys_Surolev.");
+          if (!/^[A-Za-z0-9._-]{3,32}$/.test(login))
+            throw new Error("Логин: 3–32 символа — латиница, цифры и . _ -");
           if (pass.length < 6) throw new Error("Пароль минимум 6 символов.");
-          if (!name) throw new Error("Укажите имя.");
-          await dbCall({ op: "registerDev", login, pass, name, rank });
+          await dbCall({ op: "registerDev", nickname, login, pass, name: nickname });
           document.getElementById("setupState").innerHTML = `
             <h1 class="grad-text" style="font-size:22px;text-align:center">Готово ✅</h1>
             <p class="muted" style="text-align:center">Аккаунт разработчика создан. Теперь войдите в закрытом разделе <b>/ptd</b> («Отдел PTD» на главной странице) с этим логином и паролем.</p>`;

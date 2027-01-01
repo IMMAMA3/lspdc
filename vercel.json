@@ -3,5 +3,15 @@
   "rewrites": [
     { "source": "/ptd", "destination": "/ptd/index.html" },
     { "source": "/ptd/:path*", "destination": "/ptd/index.html" }
+  ],
+  "headers": [
+    {
+      "source": "/api/(.*)",
+      "headers": [
+        { "key": "Cache-Control", "value": "no-store, no-cache, must-revalidate, max-age=0" },
+        { "key": "CDN-Cache-Control", "value": "no-store" },
+        { "key": "Vercel-CDN-Cache-Control", "value": "no-store" }
+      ]
+    }
   ]
 }

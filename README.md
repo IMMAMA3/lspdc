@@ -117,8 +117,9 @@ Commander и Assist. Curator — 1–9 · Curator — все 10 · Developer —
 
 ### Структура хранилища (Firestore, без SQL)
 ```
-users/{id}        { login, salt, passHash, name, email, role, rank, position?,
-                    perms?, positionUpdatedAt?, positionUpdatedBy?, migratedAt? }
+users/{id}        { nickname, name, login, email, salt, passHash,
+                    role, position, rank, perms?, createdAt,
+                    positionUpdatedAt?, positionUpdatedBy? }
 rbac/roles        { matrix: { student:[…], officer:[…], instructor:[…], dc:[…],
                               commander:[…], assistant_curator:[…], curator:[…] },
                     updatedAt, updatedBy }
@@ -199,7 +200,57 @@ academy_rl/{kind_hash} { at, kind }    // rate limit (направление + I
 > `academy_form`); без публикации сервер получит `permission-denied` на операции заявок.
 
 
-## Деплой и маршрут `/ptd` (почему бывает 404)
+## Состав и должности: строгие поля и железное сохранение
+
+**Единые поля сотрудника** (`users/{id}`), одинаковые в создании, входе, профиле, API и таблице:
+
+| Поле | Назначение | Правило |
+|---|---|---|
+| `nickname` | игровой ник (колонка «Сотрудник») | `Имя_Фамилия`, латиница/кириллица |
+| `login` | логин для входа (колонка «Логин») | 3–32 символа: `A-Z a-z 0-9 . _ -` |
+| `password` | только при создании/смене | ≥ 6 символов, в БД — `salt` + `passHash` |
+| `role` | должность | одна из 7 PTD или `developer` |
+
+- Операции: `staffCreate` (создание), `staffUpdate` (ник/логин/пароль/должность),
+  `assignPosition` (только должность). Все они возвращают «безопасный» профиль **без** `salt/passHash`.
+- Вход (`login`) работает по **логину, email или игровому нику** — регистр и `_`/пробелы нормализуются.
+
+**Почему раньше «пропадали» ники и откатывались настройки.** Firestore REST `PATCH` **без**
+`updateMask` **полностью заменяет документ**. То есть «Назначить должность» отправлял
+только `{position, rank, role…}` и этим стирал `login`, `name`, `salt`, `passHash`
+(отсюда пустые колонки и невозможность входа), а частичные обновления форм/матрицы
+возвращали их к дефолту. Теперь `db.patch()` **всегда** ставит `updateMask.fieldPaths`
+(частичное обновление), а полная замена доступна только явным `db.replace()`.
+
+**Инициализация — строго один раз.** `registerDev` создаёт стартовый аккаунт `Developer`
+и базовую матрицу `rbac/roles` **только если `users.length === 0`**; при непустой базе — `403`.
+Никаких «дописываний дефолтов» при каждом запросе: `opSetupStatus` отдаёт `canBootstrap`
+только для пустой базы.
+
+**Кэш отключён.** Все ответы `/api/db` идут с `Cache-Control: no-store` +
+`CDN-Cache-Control/Vercel-CDN-Cache-Control: no-store` (и в `vercel.json` для `/api/*`),
+поэтому после «Сохранить»/«Назначить» браузер и CDN всегда отдают свежие данные.
+
+## Скорость и UX
+
+- **Optimistic UI (0 мс)**: создание сотрудника, смена должности, правка ника/логина,
+  чекбоксы матрицы прав (автосохранение с debounce 800 мс), одобрение/отклонение заявок
+  и отчётов — интерфейс обновляется мгновенно, запрос уходит фоном; при ошибке сервера
+  состояние аккуратно откатывается с тостом.
+- **Опрос без перегрузки**: `Promise.allSettled` (падение одного запроса не убивает опрос),
+  пауза в фоновой вкладке + мгновенный опрос при возврате, метаданные (форма/выплаты/интеграции)
+  — раз в 60 с, заявки — не чаще 12 с.
+- **CSS без тяжёлых эффектов**: `backdrop-filter` убран с карточек/шапки (остался только
+  на модалке и только на десктопе), у фоновых пятен убрано `filter: blur(90px)`,
+  все анимации — `transform/opacity` на GPU-слоях (`translateZ`, `contain: paint`),
+  поддержан `prefers-reduced-motion`.
+- **Дизайн LSPD OS**: палитра `#070B14` / `#0D1322`, неоново-синие и золотые акценты,
+  стеклянные карточки с кромкой `rgba(255,255,255,.08)`, мягкое свечение при наведении,
+  бейджи должностей с иконками (Curator — золотой, Developer — неоновый градиент),
+  микроанимации вкладок, премиальные тосты, skeleton-строки вместо «Загрузка...»,
+  мобильные карточки вместо узких таблиц.
+
+
 Проект — **статический сайт** (без Next.js / React / сборки): на Vercel загружаются файлы
 как есть. `/ptd` работает только если в деплое есть **`ptd/index.html`** и применён
 `vercel.json` с rewrites. Частая причина `404: NOT_FOUND` на `/ptd` — папка `ptd/`
@@ -238,8 +289,8 @@ Git-репозиторий, или в Vercel в настройках проек�
 > Вся работа с базой — через серверную Edge-функцию **`/api/db`** (Vercel):
 > клиент шлёт команды (`login`, `list`, `set`, `add`, `update`, `delete`, `review`, `deduct`,
 > `academyCaptcha`, `academyApply`, `academyStatus`, `academyList`, `academyReview`,
-> `academyFormGet`, `academyFormSave`, `academyOpenSet`, `rbacGet`, `rbacSave`,
-> `assignPosition`, `migrateRbac`),
+> `academyFormGet`, `academyFormSave`, `academyOpenSet`, `staffCreate`, `staffUpdate`,
+> `rbacGet`, `rbacSave`, `assignPosition`, `migrateRbac`),
 > сервер сам ходит в Firestore REST API, проверяет роли и права, конвертирует типы.
 > Логи — через `/api/logs`, состав PTD — напрямую с Google Таблицы.
 > **В Firebase Console опубликуйте правила из `firestore.rules`** (открытые для REST —

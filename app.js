@@ -104,6 +104,8 @@ const S = {
   profile: null,   // документ users/{id} текущего пользователя
   sessionId: localStorage.getItem(SESSION_KEY) || null, // читается синхронно при инициализации — мгновенный вход без мелькания логина
   users: [], form: null, payouts: {}, reports: [], balances: {}, history: [],
+  usersLoaded: false,   // список сотрудников получен (до этого — skeleton)
+  academyLoaded: false, // заявки получены (до этого — skeleton)
   reportsLoaded: false, // список отчётов получен с сервера (до этого на дашборде — кеш-зеркало)
   academy: [],          // заявки обоих направлений: Академия (academy_apps) и Контракт (contract_apps)
   integrations: {},
@@ -119,6 +121,16 @@ const uid = () => (crypto.randomUUID ? crypto.randomUUID() : Math.random().toStr
 const fmt = ts => ts ? new Date(ts).toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", year: "2-digit", hour: "2-digit", minute: "2-digit" }) : "—";
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const fmtMoney = n => (n < 0 ? "−" : "") + Math.abs(n || 0).toLocaleString("ru-RU") + " $";
+
+/* ---------- Строгие поля сотрудника (единые по всему проекту) ----------
+   nickname — игровой ник «Имя_Фамилия» · login — логин для входа
+   password — только на вход · role — должность PTD / Developer */
+const NICK_STRICT = /^[A-Za-zА-Яа-яЁё]{2,20}[_ ][A-Za-zА-Яа-яЁё]{2,20}$/;
+const LOGIN_STRICT = /^[A-Za-z0-9._-]{3,32}$/;
+const nickNorm = v => String(v ?? "").trim().replace(/\s+/g, "_").slice(0, 41);
+const loginNorm = v => String(v ?? "").trim().toLowerCase().slice(0, 32);
+const nickOf = u => u?.nickname || u?.name || u?.login || "—";
+const loginOf = u => u?.login || u?.email || "—";
 
 /* ---------- Должности PTD и права (матрица из БД: rbac/roles) ---------- */
 const POSITIONS = {
@@ -209,10 +221,14 @@ const canManagePos = u => {
   if (positionOf(u) === "developer") return false;
   return posLevel(u) < posLevel();
 };
+const POS_ICON = {
+  student: "🎓", officer: "🛡", instructor: "📚", dc: "⭐",
+  commander: "🔰", assistant_curator: "🏅", curator: "👑", developer: "🛠",
+};
 const posBadge = u => {
   const pos = positionOf(u);
   const cls = pos === "developer" ? "pos-dev" : "pos-" + (POSITIONS[pos]?.level || 1);
-  return `<span class="chip pos ${cls}">${esc(pos === "developer" ? "🛠 Developer" : (POSITIONS[pos]?.title || u.rank || "—"))}</span>`;
+  return `<span class="chip pos ${cls}">${POS_ICON[pos] || "•"} ${esc(pos === "developer" ? "Developer" : (POSITIONS[pos]?.title || u.rank || "—"))}</span>`;
 };
 const examField = () => (S.form?.fields || []).find(f => f.type === "radio") || null;
 const balanceOf = id => S.balances[id] || 0;
@@ -235,7 +251,7 @@ function defaultForm() {
 /* ---------- Блёстки / тосты / модалки ---------- */
 function initSparkles() {
   const box = document.getElementById("sparkles");
-  const n = window.innerWidth < 760 ? 18 : 42;
+  const n = window.innerWidth < 760 ? 12 : 22;
   let html = "";
   for (let i = 0; i < n; i++) {
     const size = (2 + Math.random() * 3).toFixed(1);
@@ -378,9 +394,9 @@ function enterApp() {
     document.getElementById("btnLogout").onclick = doLogout;
   }
   // Шапка профиля — точечно, БЕЗ перерисовки вью (иначе фоновый опрос сбрасывал формы)
-  document.getElementById("uiUserName").textContent = S.profile.name;
+  document.getElementById("uiUserName").textContent = nickOf(S.profile);
   document.getElementById("uiUserRole").textContent = posTitle(S.profile);
-  document.getElementById("uiUserAvatar").textContent = S.profile.name.trim().charAt(0).toUpperCase();
+  document.getElementById("uiUserAvatar").textContent = nickOf(S.profile).trim().charAt(0).toUpperCase();
   if (!appRendered) {
     appRendered = true; // полный рендер интерфейса — один раз за вход
     renderNav();
@@ -418,15 +434,19 @@ function updateUsersTable() {
   bindUsersTable();
 }
 
-/* ---------- Опрос сервера /api/db вместо onSnapshot ---------- */
-/* WebChannel-соединения Firebase SDK часто зависали на мобильном интернете и VPN.
-   Теперь данные — обычные fetch с таймаутом и ретраями, обновление — циклический
-   опрос каждые 6 секунд (всегда свежий срез с сервера, без живых соединений). */
+/* ---------- Опрос сервера /api/db (параллельно, без перегрузки) ---------- */
+/* Обновление — циклический опрос, но: пауза в фоновой вкладке, метаданные
+   (форма/выплаты/интеграции) раз в минуту, заявки — не чаще 12 с,
+   запросы идут параллельно и не «валит» весь опрос одна ошибка. */
 let pollTimer = null, pollBusy = false;
 const POLL_MS = 6000;
+const META_TTL = 60 * 1000;
+const ACAD_TTL = 12 * 1000;
+let metaAt = 0, acadAt = 0;
 
 const applyUsers = users => {
   S.users = Array.isArray(users) ? users : [];
+  S.usersLoaded = true;
   if (S.sessionId) {
     const me = S.users.find(x => x.id === S.sessionId);
     if (me) {
@@ -438,10 +458,10 @@ const applyUsers = users => {
       }
       // Фоновое обновление: профиль обновляем тихо, формы и вью НЕ трогаем
       S.profile = me;
-      if (document.getElementById("uiUserName").textContent !== me.name) {
-        document.getElementById("uiUserName").textContent = me.name;
+      if (document.getElementById("uiUserName").textContent !== nickOf(me)) {
+        document.getElementById("uiUserName").textContent = nickOf(me);
         document.getElementById("uiUserRole").textContent = posTitle(me);
-        document.getElementById("uiUserAvatar").textContent = me.name.trim().charAt(0).toUpperCase();
+        document.getElementById("uiUserAvatar").textContent = nickOf(me).trim().charAt(0).toUpperCase();
       }
       if (S.view === "users") updateUsersTable(); // фоновый список сотрудников справа
       return;
@@ -472,39 +492,57 @@ const applyMeta = async () => {
 
 async function pollNow() {
   if (!S.inApp || pollBusy) return;
+  // Фоновая вкладка не грузит сеть/батарею: при возврате — мгновенный опрос
+  if (typeof document !== "undefined" && document.hidden) return;
   pollBusy = true;
   try {
-    const [users, balances, history] = await Promise.all([
+    const [usersR, balR, histR] = await Promise.allSettled([
       dbCall({ op: "list", col: "users" }),
       dbCall({ op: "list", col: "balances" }),
       dbCall({ op: "list", col: "history", limit: 200, sort: { field: "at", desc: true } }),
     ]);
-    applyUsers(users);
+
+    if (usersR.status === "fulfilled") applyUsers(usersR.value);
+    else {
+      const ex = usersR.reason;
+      console.error("Ошибка загрузки сотрудников:", ex?.code || ex?.message || ex);
+      if (ex?.code === "unauthenticated") { toast("Сессия истекла. Войдите заново.", "bad"); doLogout(); return; }
+    }
     if (!S.inApp) return; // вышли из аккаунта во время опроса
-    S.balances = {};
-    (Array.isArray(balances) ? balances : []).forEach(b => { S.balances[b.id] = b.amount || 0; });
-    S.history = Array.isArray(history) ? history : [];
-    // Отчёты — отдельным запросом: сбой выборки не должен обнулять весь кабинет.
-    // Раньше отчёты шли в общем Promise.all вместе с users/balances/history:
-    // одна ошибка (например, отказ правил на фильтр instructorId) валила весь опрос,
-    // applyReports() не вызывался и у инструктора оставался пустой список.
+
+    if (balR.status === "fulfilled") {
+      S.balances = {};
+      (Array.isArray(balR.value) ? balR.value : []).forEach(b => { S.balances[b.id] = b.amount || 0; });
+    }
+    if (histR.status === "fulfilled") S.history = Array.isArray(histR.value) ? histR.value : [];
+
+    // Отчёты — отдельным запросом: сбой выборки не должен обнулять весь кабинет
     try {
       applyReports(await dbCall({ op: "list", col: "reports", sort: { field: "submittedAt", desc: true } }));
     } catch (ex) {
       console.error("Ошибка загрузки отчётов:", ex?.code || ex?.message || ex);
-      S.reportsLoaded = true; // не залипаем в состоянии «загрузка / по кешу»
+      S.reportsLoaded = true;
       if (ex?.code === "unauthenticated") { toast("Сессия истекла. Войдите заново.", "bad"); doLogout(); return; }
     }
-    await applyMeta();
-    // Заявки (Академия и Контракт) подтягиваем только тем, кому доступна вкладка
-    if (can("can_view_academy_apps")) {
-      try { S.academy = await dbCall({ op: "academyList" }); } catch (e) { console.error("Заявки:", e?.message || e); }
+
+    // Метаданные (форма, выплаты, интеграции) — раз в минуту, не каждый тик
+    if (Date.now() - metaAt > META_TTL) {
+      await applyMeta();
+      metaAt = Date.now();
     }
+
+    // Заявки — только тем, кому доступно, и не чаще раза в 12 секунд
+    if (can("can_view_academy_apps") && Date.now() - acadAt > ACAD_TTL) {
+      acadAt = Date.now();
+      dbCall({ op: "academyList" })
+        .then(rows => { S.academy = rows; S.academyLoaded = true; safeRenderView(); })
+        .catch(e => console.error("Заявки:", e?.message || e));
+    }
+
     if (S.view === "users") updateUsersTable(); // фоновый список справа, форму не трогаем
     safeRenderView(); // полный рендер — только если пользователь не в форме/вводе
   } catch (ex) {
     console.error("Ошибка опроса сервера:", ex?.code || ex?.message || ex);
-    // Потеря сессии (токены/привязка uids) — возвращаем пользователя на экран входа
     if (ex?.code === "unauthenticated") { toast("Сессия истекла. Войдите заново.", "bad"); doLogout(); }
   } finally {
     pollBusy = false;
@@ -515,6 +553,11 @@ function startPolling() {
   if (pollTimer) return;
   pollNow();
   pollTimer = setInterval(pollNow, POLL_MS);
+  // Вернулись на вкладку — сразу свежие данные (без ожидания тика)
+  if (typeof document !== "undefined" && !startPolling._vis) {
+    startPolling._vis = true;
+    document.addEventListener("visibilitychange", () => { if (!document.hidden) pollNow(); });
+  }
 }
 function stopPolling() {
   if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
@@ -961,17 +1004,26 @@ function openReview(id, editMode, approveMode = false, rejectMode = false) {
   if (doBtn) doBtn.onclick = async () => {
     const comment = document.getElementById("reviewComment").value.trim();
     if (rejectMode && !comment) { toast("Укажите причину отклонения", "bad"); return; }
-    doBtn.disabled = true;
-    doBtn.textContent = "⏳ Сохранение...";
+    /* Optimistic UI: статус отчёта меняется мгновенно, сервер догоняет фоном */
+    const prev = { status: r.status, comment: r.comment, reviewedBy: r.reviewedBy, reviewedAt: r.reviewedAt };
+    Object.assign(r, {
+      status: rejectMode ? "rejected" : "approved",
+      comment,
+      reviewedBy: S.profile?.name || "",
+      reviewedAt: Date.now(),
+    });
+    closeModal();
+    if (S.view === "reports") renderView();
+    if (rejectMode) toast("Отчёт отклонён", "bad");
+    else toast(`Отчёт одобрен ✅${paid > 0 ? ` · зачислено +${fmtMoney(paid)}` : ""}`, "ok");
     try {
-      // Одобрение/отклонение выполняет сервер (api/db.js): проверка прав, статус,
-      // комментарий и зачисление выплаты — одним вызовом
-      await dbCall({ op: "review", id: r.id, approve: !rejectMode, comment, paid });
-      refetchReports();
-      if (rejectMode) toast("Отчёт отклонён", "bad");
-      else toast(`Отчёт одобрен ✅${paid > 0 ? ` · зачислено +${fmtMoney(paid)}` : ""}`, "ok");
-      closeModal();
-    } catch (ex) { doBtn.disabled = false; doBtn.textContent = rejectMode ? "Отклонить" : "Одобрить"; toast(authErrorRu(ex), "bad"); }
+      await dbCall({ op: "review", id: r.id, approve: !rejectMode, comment, paid }, { timeout: 12000, retries: 0 });
+      refetchReports(); // фоновое уточнение (не блокирует интерфейс)
+    } catch (ex) {
+      Object.assign(r, prev); // откат
+      if (S.view === "reports") renderView();
+      toast(authErrorRu(ex), "bad");
+    }
   };
 }
 
@@ -1077,9 +1129,9 @@ function bindBuilder() {
   });
 }
 /* ---------- Пользователи, должности и доступы ---------- */
-const posOptionsHtml = includeDev => Object.entries(POSITIONS)
+const posOptionsHtml = (includeDev, selected = "") => Object.entries(POSITIONS)
   .filter(([k]) => includeDev || k !== "developer")
-  .map(([k, v]) => `<option value="${k}">${esc(v.title)} · ур. ${v.level}</option>`)
+  .map(([k, v]) => `<option value="${k}" ${k === selected ? "selected" : ""}>${esc(v.title)} · ур. ${v.level}</option>`)
   .join("");
 
 function viewUsers() {
@@ -1095,14 +1147,14 @@ function viewUsers() {
     ${posBadge(S.profile)}
   </div>
   <div class="grid grid-2" style="align-items:start">
-    ${canCreate ? `<form class="glass card" id="userForm" style="display:grid;gap:14px">
+    ${canCreate ? `<form class="glass card glow-card" id="userForm" style="display:grid;gap:14px" autocomplete="off">
       <b>Создать аккаунт</b>
-      <label class="field"><span>Логин</span><input id="uEmail" type="text" placeholder="ivanov" required></label>
-      <label class="field"><span>Пароль (мин. 6 символов)</span><input id="uPass" type="text" placeholder="••••••" required></label>
+      <label class="field"><span>Игровой никнейм</span><input id="uNick" placeholder="Ivan_Petrov" maxlength="41" required></label>
       <div class="grid grid-2">
-        <label class="field"><span>Имя (IC)</span><input id="uName" placeholder="Иван Петров" required></label>
-        <label class="field"><span>Должность</span><select id="uPosition">${creatable}</select></label>
+        <label class="field"><span>Логин для входа</span><input id="uLogin" placeholder="ivan" maxlength="32" required></label>
+        <label class="field"><span>Пароль (мин. 6)</span><input id="uPass" type="text" placeholder="••••••" required></label>
       </div>
+      <label class="field"><span>Должность (role)</span><select id="uPosition">${creatable}</select></label>
       ${isDev() ? `<div><span style="font-size:12px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.6px">Доп. доступы (legacy)</span>
         <div class="grid" style="gap:8px;margin-top:8px">
           ${PERMS.map(p => `<label class="check-row"><input type="checkbox" data-perm="${p.key}"> ${p.label}</label>`).join("")}
@@ -1116,28 +1168,43 @@ function viewUsers() {
   </div>`;
 }
 
-/* Разметка списка сотрудников — общая для рендера вью и фоновых обновлений */
+/* Skeleton на время первой загрузки — вместо «Загрузка...» */
+const skeletonRows = (cols = 4, rows = 4) => `
+  <div class="skel-list" aria-hidden="true">
+    ${Array.from({ length: rows }).map(() => `<div class="skel-row-item">
+      ${Array.from({ length: cols }).map((_, i) => `<span class="skel" style="width:${[70, 45, 55, 35][i % 4]}%"></span>`).join("")}
+    </div>`).join("")}
+  </div>`;
+
+/* Разметка списка сотрудников — общая для рендера вью и фоновых обновлений.
+   Колонки строго: «Сотрудник» (nickname) и «Логин» (login). */
 function usersTableHtml() {
+  if (!S.usersLoaded) return skeletonRows(4, 4);
+  if (!S.users.length) return `<div class="empty">Сотрудников пока нет — создайте первый аккаунт 👤</div>`;
+  const rows = S.users.map(u => {
+    const canEdit = canManagePos(u);
+    const editsOrder = !!u.pending; // оптимистичная строка «в процессе»
+    return `<tr class="${editsOrder ? "row-pending" : ""}" data-uid="${esc(u.id)}">
+      <td data-l="Сотрудник">
+        <b class="cell-nick">${esc(nickOf(u))}</b>
+        <span class="sub">${esc(u.name && u.name !== nickOf(u) ? u.name : (u.positionTitle || ""))}</span>
+      </td>
+      <td data-l="Логин"><code class="login-code">${esc(loginOf(u))}</code></td>
+      <td data-l="Должность">${posBadge(u)}${canEdit ? `<span class="sub" style="display:block;margin-top:6px">
+        <select data-pos-sel="${esc(u.id)}">${posOptionsHtml(isDev(), positionOf(u))}</select></span>` : ""}</td>
+      <td><div class="fb-toolbar">
+        ${canEdit ? `<button class="btn btn-sm btn-ghost" data-staff-edit="${esc(u.id)}" title="Изменить ник / логин / пароль">✏️</button>
+          <button class="btn btn-sm" data-pos-set="${esc(u.id)}">Назначить</button>` : ""}
+        ${u.id !== myId() ? `<button class="btn btn-sm btn-bad" data-del-u="${esc(u.id)}">✕</button>` : `<span class="muted" style="font-size:12px">это вы</span>`}
+      </div></td>
+    </tr>`;
+  }).join("");
+  // проставляем выбранные значения в селекты
   return `<table>
-        <thead><tr><th>Сотрудник</th><th>Логин</th><th>Должность</th><th>Действия</th></tr></thead>
-        <tbody>
-          ${S.users.map(u => {
-            const editable = canManagePos(u);
-            const extras = PERMS.filter(p => u.perms?.[p.key]).length;
-            return `<tr>
-            <td data-l="Сотрудник">${esc(u.name)}<span class="sub">${esc(u.email || "")}${extras ? ` · доп. доступов: ${extras}` : ""}</span></td>
-            <td data-l="Логин"><code style="background:var(--glass-2);padding:2px 8px;border-radius:8px;font-size:12px">${esc(u.email || "—")}</code></td>
-            <td data-l="Должность">${posBadge(u)}${editable ? `<span class="sub" style="display:block;margin-top:6px">
-              <select data-pos-sel="${esc(u.id)}">${posOptionsHtml(isDev())}</select></span>` : ""}</td>
-            <td><div class="fb-toolbar">
-              ${editable ? `<button class="btn btn-sm" data-pos-set="${esc(u.id)}">Назначить</button>` : ""}
-              ${u.id !== myId() ? `<button class="btn btn-sm btn-bad" data-del-u="${esc(u.id)}">✕</button>` : `<span class="muted" style="font-size:12px">это вы</span>`}
-            </div></td>
-          </tr>`;
-          }).join("")}
-        </tbody>
-      </table>
-      <div class="hint" style="padding:12px 14px;border-top:1px solid var(--stroke)">Права определяет матрица «Права должностей» (вкладка Developer). Назначать можно только должности ниже своей: Curator (7) управляет всеми до Assist. Curator, Developer — любыми.</div>`;
+      <thead><tr><th>Сотрудник</th><th>Логин</th><th>Должность</th><th>Действия</th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table>
+    <div class="hint" style="padding:12px 14px;border-top:1px solid var(--stroke)">Права определяет матрица «Права должностей». Назначать можно только должности ниже своей: Curator управляет всеми до Assist. Curator, Developer — любыми. Ник и логин хранятся в постоянной БД и не меняются при смене должности.</div>`;
 }
 
 function bindUsers() {
@@ -1146,35 +1213,50 @@ function bindUsers() {
     e.preventDefault();
     const err = document.getElementById("userError");
     err.hidden = true;
-    const login = document.getElementById("uEmail").value.trim();
+    const nickname = nickNorm(document.getElementById("uNick").value);
+    const login = loginNorm(document.getElementById("uLogin").value);
     const pass = document.getElementById("uPass").value.trim();
-    const name = document.getElementById("uName").value.trim();
-    const position = document.getElementById("uPosition")?.value || "student";
+    const role = document.getElementById("uPosition")?.value || "student";
     const perms = {};
     document.querySelectorAll("[data-perm]").forEach(c => { if (c.checked) perms[c.dataset.perm] = true; });
     const submit = e.target.querySelector('button[type="submit"]');
     const original = submit.innerHTML;
+    const fail = msg => { err.hidden = false; err.textContent = msg; toast(msg, "bad"); };
+
+    // Валидация по тем же правилам, что и на сервере
+    if (!NICK_STRICT.test(nickname)) return fail("Игровой никнейм — формат «Имя_Фамилия», например Ivan_Petrov.");
+    if (!LOGIN_STRICT.test(login)) return fail("Логин: 3–32 символа — латиница, цифры и . _ -");
+    if (pass.length < 6) return fail("Пароль минимум 6 символов.");
+    if (!POSITIONS[role]) return fail("Выберите должность.");
+    if (S.users.some(u => loginOf(u).toLowerCase() === login)) return fail("Такой логин уже занят.");
+    if (S.users.some(u => nickOf(u).toLowerCase() === nickname.toLowerCase())) return fail("Такой игровой никнейм уже занят.");
+
+    /* Optimistic UI: строка появляется сразу (0 мс), сервер подтверждает фоном */
+    const tempId = "tmp_" + uid();
+    const optimistic = {
+      id: tempId, nickname, name: nickname.replace(/_/g, " "), login,
+      position: role, positionLevel: POSITIONS[role].level,
+      positionTitle: POSITIONS[role].title, rank: POSITIONS[role].title,
+      perms, pending: true,
+    };
+    S.users = [optimistic, ...S.users];
+    updateUsersTable();
     submit.disabled = true;
-    submit.innerHTML = "⏳ Регистрация...";
+    submit.innerHTML = "⏳ Создание...";
     try {
-      if (pass.length < 6) throw new Error("Пароль минимум 6 символов.");
-      if (!login) throw new Error("Укажите логин.");
-      if (S.users.some(u => (u.login || "").toLowerCase() === login.toLowerCase())) throw new Error("Такой логин уже занят.");
-      // Сервер сам проверяет субординацию, хэширует пароль и пишет должность/звание
-      await dbCall({
-        op: "set", col: "users", id: uid(),
-        data: { login, pass, name, email: login, position, perms },
-      });
-      toast(`Аккаунт «${name}» создан ✅`, "ok");
-      try {
-        S.users = await dbCall({ op: "list", col: "users" });
-        updateUsersTable(); // точечно: только список справа, форма не тронута
-      } catch { /* цикл опроса обновит список позже */ }
+      const res = await dbCall({ op: "staffCreate", nickname, login, password: pass, role, perms }, { timeout: 10000, retries: 0 });
+      const created = res?.user;
+      S.users = S.users.map(u => u.id === tempId ? (created || { ...optimistic, pending: false }) : u);
+      updateUsersTable();
+      toast(`Аккаунт «${nickname}» создан ✅`, "ok");
       e.target.reset();
+      dbCall({ op: "list", col: "users" })
+        .then(rows => { applyUsers(rows); updateUsersTable(); })
+        .catch(() => { /* цикл опроса догонит */ });
     } catch (ex) {
-      err.hidden = false;
-      err.textContent = ex?.message || "Не удалось создать аккаунт.";
-      toast(ex?.code ? authErrorRu(ex) : (ex?.message || "Не удалось создать аккаунт."), "bad");
+      S.users = S.users.filter(u => u.id !== tempId); // откат оптимистичной строки
+      updateUsersTable();
+      fail(ex?.code ? authErrorRu(ex) : (ex?.message || "Не удалось создать аккаунт."));
     }
     submit.disabled = false;
     submit.innerHTML = original;
@@ -1183,31 +1265,110 @@ function bindUsers() {
   bindUsersTable();
 }
 
-/* Перепривязка обработчиков списка сотрудников (назначение должности, удаление) */
+/* Изменение сотрудника (ник / логин / пароль / должность) — can_manage_staff */
+function openStaffEdit(id) {
+  const u = S.users.find(x => x.id === id);
+  if (!u) return;
+  openModal(`
+    <h3>Изменить сотрудника</h3>
+    <div class="modal-sub">${posBadge(u)} · ${esc(nickOf(u))}</div>
+    <div class="grid" style="gap:12px">
+      <label class="field"><span>Игровой никнейм</span><input id="seNick" value="${esc(nickOf(u))}" maxlength="41"></label>
+      <label class="field"><span>Логин для входа</span><input id="seLogin" value="${esc(loginOf(u))}" maxlength="32"></label>
+      <label class="field"><span>Новый пароль (пусто — не менять)</span><input id="sePass" type="text" placeholder="••••••"></label>
+      ${canManagePos(u) ? `<label class="field"><span>Должность (role)</span><select id="seRole">${posOptionsHtml(isDev(), positionOf(u))}</select></label>` : ""}
+    </div>
+    <div class="modal-actions">
+      <button class="btn btn-ghost" data-close>Отмена</button>
+      <button class="btn btn-primary shine" id="seSave">Сохранить</button>
+    </div>`);
+  const btn = document.getElementById("seSave");
+  btn.onclick = async () => {
+    const nickname = nickNorm(document.getElementById("seNick").value);
+    const login = loginNorm(document.getElementById("seLogin").value);
+    const password = document.getElementById("sePass").value.trim();
+    const role = document.getElementById("seRole")?.value;
+    if (!NICK_STRICT.test(nickname)) { toast("Никнейм — формат «Имя_Фамилия»", "bad"); return; }
+    if (!LOGIN_STRICT.test(login)) { toast("Логин: 3–32 символа (латиница, цифры, . _ -)", "bad"); return; }
+    if (password && password.length < 6) { toast("Пароль минимум 6 символов", "bad"); return; }
+
+    /* Optimistic UI: новые ник/логин/должность видны сразу */
+    const prev = { ...u };
+    Object.assign(u, {
+      nickname, name: nickname.replace(/_/g, " "), login,
+      ...(role ? {
+        position: role, positionTitle: POSITIONS[role].title,
+        rank: POSITIONS[role].title, positionLevel: POSITIONS[role].level,
+      } : {}),
+    });
+    updateUsersTable();
+    closeModal();
+    toast("Изменения сохранены ✅", "ok");
+    btn.disabled = true;
+    try {
+      const body = { op: "staffUpdate", id, nickname, login };
+      if (password) body.password = password;
+      if (role) body.role = role;
+      const res = await dbCall(body, { timeout: 10000, retries: 0 });
+      if (res?.user) Object.assign(u, res.user);
+      updateUsersTable();
+      dbCall({ op: "list", col: "users" })
+        .then(rows => { applyUsers(rows); updateUsersTable(); })
+        .catch(() => { });
+    } catch (ex) {
+      Object.assign(u, prev); // откат при ошибке сервера
+      updateUsersTable();
+      toast(authErrorRu(ex), "bad");
+    }
+    btn.disabled = false;
+  };
+}
+
+/* Перепривязка обработчиков списка сотрудников (оптимистичные действия) */
 function bindUsersTable() {
   document.querySelectorAll("[data-pos-set]").forEach(b => b.onclick = async () => {
     const id = b.dataset.posSet;
     const sel = document.querySelector(`[data-pos-sel="${id}"]`);
     const u = S.users.find(x => x.id === id);
     if (!sel || !u) return;
+    const role = sel.value;
+    if (role === positionOf(u)) return;
+    const prev = { ...u };
+    // Optimistic UI: должность меняется мгновенно, запрос уходит фоном
+    Object.assign(u, {
+      position: role, positionTitle: POSITIONS[role].title,
+      rank: POSITIONS[role].title, positionLevel: POSITIONS[role].level,
+    });
+    updateUsersTable();
+    toast(`«${nickOf(u)}» → ${POSITIONS[role].title}`, "ok");
     b.disabled = true;
     try {
-      await dbCall({ op: "assignPosition", id, position: sel.value });
-      toast(`Должность «${u.name}» обновлена ✅`, "ok");
-      S.users = await dbCall({ op: "list", col: "users" });
+      const res = await dbCall({ op: "assignPosition", id, position: role }, { timeout: 10000, retries: 0 });
+      if (res?.user) Object.assign(u, res.user);
       updateUsersTable();
-      loadRbac(); // освежаем права (на случай смены своей строки матрицы)
-    } catch (ex) { toast(authErrorRu(ex), "bad"); }
+    } catch (ex) {
+      Object.assign(u, prev); // откат должности при ошибке
+      updateUsersTable();
+      toast(authErrorRu(ex), "bad");
+    }
     b.disabled = false;
   });
+  document.querySelectorAll("[data-staff-edit]").forEach(b => b.onclick = () => openStaffEdit(b.dataset.staffEdit));
   document.querySelectorAll("[data-del-u]").forEach(b => b.onclick = async () => {
     const u = S.users.find(x => x.id === b.dataset.delU);
     if (!u) return;
     if (positionOf(u) === "developer") { toast("Нельзя удалить аккаунт разработчика", "bad"); return; }
+    const snapshot = S.users.slice();
+    S.users = S.users.filter(x => x.id !== u.id); // optimistic удаление
+    updateUsersTable();
     try {
-      await dbCall({ op: "delete", col: "users", id: u.id });
-      toast(`Аккаунт «${u.name}» удалён`, "bad");
-    } catch (ex) { toast(authErrorRu(ex), "bad"); }
+      await dbCall({ op: "delete", col: "users", id: u.id }, { timeout: 10000, retries: 0 });
+      toast(`Аккаунт «${nickOf(u)}» удалён`, "bad");
+    } catch (ex) {
+      S.users = snapshot; // откат
+      updateUsersTable();
+      toast(authErrorRu(ex), "bad");
+    }
   });
 }
 /* ---------- Лист кадетов (сводка по сданным экзаменам) ---------- */
@@ -1652,7 +1813,7 @@ function viewAcademy() {
   <div class="tabs" style="justify-content:flex-start">${kindTabs}</div>
   <div class="tabs" style="justify-content:flex-start">${statusTabs}</div>
   <div class="glass table-wrap cardify">
-    ${list.length ? `<table>
+    ${!S.academyLoaded ? skeletonRows(4, 4) : list.length ? `<table>
       <thead><tr><th>Направление</th><th>Кандидат</th><th>Уровень</th><th>Статус</th><th>Действия</th></tr></thead>
       <tbody>${rows}</tbody></table>` : `<div class="empty">Заявок по этому фильтру нет 📥</div>`}
   </div>
@@ -1721,17 +1882,25 @@ function openAcademyReview(id, mode = "", kind = "") {
   doBtn.onclick = async () => {
     const comment = document.getElementById("acadComment").value.trim();
     if (reject && !comment) { toast("Укажите причину отклонения", "bad"); return; }
-    doBtn.disabled = true;
-    doBtn.textContent = "⏳ Сохранение...";
+    /* Optimistic UI: статус заявки меняется сразу, запись уходит фоном */
+    const prev = { status: a.status, comment: a.comment, reviewedBy: a.reviewedBy, reviewedAt: a.reviewedAt };
+    Object.assign(a, {
+      status: accept ? "approved" : "rejected",
+      comment,
+      reviewedBy: S.profile?.name || "",
+      reviewedAt: Date.now(),
+    });
+    closeModal();
+    if (S.view === "academy") renderView();
+    toast(reject ? "Заявка отклонена" : "Заявка одобрена ✅", reject ? "bad" : "ok");
     try {
-      await dbCall({ op: "academyReview", kind: appKind, id: a.id, approve: accept, comment });
-      S.academy = await dbCall({ op: "academyList" });
-      closeModal();
-      toast(reject ? "Заявка отклонена" : "Заявка одобрена ✅", reject ? "bad" : "ok");
-      if (S.view === "academy") renderView();
+      await dbCall({ op: "academyReview", kind: appKind, id: a.id, approve: accept, comment }, { timeout: 10000, retries: 0 });
+      dbCall({ op: "academyList" })
+        .then(rows => { S.academy = rows; S.academyLoaded = true; safeRenderView(); })
+        .catch(() => { });
     } catch (ex) {
-      doBtn.disabled = false;
-      doBtn.textContent = reject ? "Отклонить" : "Одобрить";
+      Object.assign(a, prev); // откат при ошибке
+      if (S.view === "academy") renderView();
       toast(authErrorRu(ex), "bad");
     }
   };
@@ -1926,6 +2095,26 @@ function bindAcademyForm() {
    Вкладка «Права должностей» — матрица (только Developer)
    ============================================================ */
 let rbacDraft = null;
+let rbacSaveTimer = null;
+
+/* Автосохранение матрицы (debounce 800 мс): чекбокс срабатывает мгновенно,
+   запись в Firestore уходит фоном — без кнопок и «откатов» после F5. */
+function scheduleRbacSave() {
+  clearTimeout(rbacSaveTimer);
+  rbacSaveTimer = setTimeout(autoSaveRbac, 800);
+}
+async function autoSaveRbac() {
+  if (!rbacDraft || !isDev()) return;
+  const payload = JSON.parse(JSON.stringify(rbacDraft));
+  try {
+    const res = await dbCall({ op: "rbacSave", matrix: payload }, { timeout: 10000, retries: 0 });
+    S.matrix = res?.matrix || payload;
+    document.querySelectorAll("#views table.matrix td.cell-pending").forEach(td => td.classList.remove("cell-pending"));
+    toast("Матрица прав сохранена ✅", "ok");
+  } catch (ex) {
+    toast(authErrorRu(ex), "bad");
+  }
+}
 
 async function loadRbac() {
   try {
@@ -1971,15 +2160,19 @@ function bindRbac() {
     const set = new Set(rbacDraft[pos]);
     if (cb.checked) set.add(perm); else set.delete(perm);
     rbacDraft[pos] = PERM_KEYS.filter(k => set.has(k));
+    // Optimistic UI: чекбокс уже переключён, автосохранение уходит фоном
+    cb.closest("td")?.classList.add("cell-pending");
+    scheduleRbacSave();
   });
   const reload = document.getElementById("mxReload");
   if (reload) reload.onclick = () => { rbacDraft = null; renderView(); };
   const save = document.getElementById("mxSave");
   if (save) save.onclick = async () => {
+    clearTimeout(rbacSaveTimer);
     save.disabled = true;
     save.textContent = "⏳ Сохранение...";
     try {
-      const res = await dbCall({ op: "rbacSave", matrix: rbacDraft });
+      const res = await dbCall({ op: "rbacSave", matrix: rbacDraft }, { timeout: 10000, retries: 0 });
       S.matrix = res.matrix;
       rbacDraft = null;
       toast("Матрица прав сохранена ✅", "ok");
@@ -2129,6 +2322,7 @@ if (S.sessionId) {
   showBootOverlay();
   startPolling(); // опрос подтянет профиль/данные и вызовет enterApp (снимет оверлей)
 }
+
 
 
 

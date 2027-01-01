@@ -93,7 +93,7 @@ function toast(msg, type = "") {
 function initSparkles() {
   const box = document.getElementById("sparkles");
   if (!box) return;
-  const n = window.innerWidth < 760 ? 18 : 42;
+  const n = window.innerWidth < 760 ? 12 : 22;
   let html = "";
   for (let i = 0; i < n; i++) {
     const size = (2 + Math.random() * 3).toFixed(1);
@@ -411,3 +411,4 @@ initSparkles();
 cards = [...document.querySelectorAll(".land-app[data-kind]")].map(setupCard);
 initStatusCheck();
 loadForms();
+
