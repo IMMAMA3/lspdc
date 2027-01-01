@@ -8,10 +8,8 @@
  * ============================================================
  */
 import { SupabaseConfigError } from "./supabaseServer";
-import { SESSION_COOKIE, SESSION_TTL_MS } from "./security";
+import { SESSION_COOKIE, SESSION_COOKIE_MAX_AGE } from "./security";
 import type { OpResult } from "./ops";
-
-const SESSION_MAX_AGE = Math.floor(SESSION_TTL_MS / 1000);
 
 export interface RawResult {
   status: number;
@@ -48,7 +46,7 @@ export function errorResponse(error: any): RawResult {
     "deadline-exceeded": "Сервер долго отвечает. Попробуйте ещё раз.",
     "resource-exhausted": "Слишком много запросов. Подождите немного.",
     "already-exists": "Такая запись уже существует.",
-    unauthenticated: "Сессия истекла. Войдите заново.",
+    unauthenticated: "Сессия не найдена. Войдите заново.",
     internal: "Внутренняя ошибка сервера. Сообщите разработчику.",
   };
 
@@ -75,7 +73,7 @@ export function errorResponse(error: any): RawResult {
   return { status, body: { ok: false, code, message } };
 }
 
-/** Ответ операции + «скользящее» продление токена сессии. */
+/** Ответ операции + обновление cookie бессрочной сессии (10 лет). */
 export function buildResponse(result: OpResult): RawResult {
   const payload: Record<string, any> = result.ok
     ? { ok: true, data: result.data ?? null }
@@ -86,7 +84,7 @@ export function buildResponse(result: OpResult): RawResult {
   if (rotated) {
     payload.session = rotated;
     cookies.push(
-      `${SESSION_COOKIE}=${rotated}; Path=/; Max-Age=${SESSION_MAX_AGE}; HttpOnly; SameSite=Lax; Secure`,
+      `${SESSION_COOKIE}=${rotated}; Path=/; Max-Age=${SESSION_COOKIE_MAX_AGE}; HttpOnly; SameSite=Lax; Secure`,
     );
   }
   return {
@@ -96,6 +94,6 @@ export function buildResponse(result: OpResult): RawResult {
   };
 }
 
-/** Очистка cookie сессии (выход). */
+/** Очистка cookie сессии (выход по кнопке «Выйти»). */
 export const clearSessionCookie = (): string =>
   `${SESSION_COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax; Secure`;

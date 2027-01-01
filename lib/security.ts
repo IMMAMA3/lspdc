@@ -6,10 +6,10 @@
  *  Совместимость: "sha256$<salt>$<hash>" и djb2-хэш (перенос аккаунтов
  *  из прежней Firebase-версии).
  *
- *  Сессия: HMAC-SHA256-подписанный токен на 30 дней. Он не зависит от
- *  сторонних сервисов (никакого Firebase Auth), поэтому «ложных вылетов»
- *  из-за истечения idToken больше нет: токен живёт месяц и продлевается
- *  при каждом входе / проверке сессии.
+ *  Сессия: HMAC-SHA256-подписанный БЕССРОЧНЫЙ токен. Он не зависит от
+ *  сторонних сервисов (никакого Firebase Auth), срок годности не проверяется,
+ *  cookie живёт 10 лет — «ложных вылетов» из-за истечения сессии нет,
+ *  выход выполняется только кнопкой «Выйти».
  * ============================================================
  */
 import { createHash, createHmac, randomBytes, scrypt as scryptCb, timingSafeEqual } from "node:crypto";
@@ -83,7 +83,8 @@ export async function verifyPassword(stored: string, password: string): Promise<
 
 /* --------------------------- Сессии --------------------------- */
 
-export const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 дней
+/** Cookie сессии живёт 10 лет — авторизация не сбрасывается по времени. */
+export const SESSION_COOKIE_MAX_AGE = 10 * 365 * 24 * 60 * 60; // 315360000 секунд
 export const SESSION_COOKIE = "lspd_session";
 
 /**
@@ -102,27 +103,26 @@ export interface SessionPayload {
   nickname: string;
   login: string;
   role: string;
-  /** unix ms */
-  exp: number;
+  /** Устаревшее поле: срок больше не проверяется (нужно только для старых токенов). */
+  exp?: number;
 }
 
 const b64uEncode = (value: string): string => Buffer.from(value, "utf8").toString("base64url");
 const b64uDecode = (value: string): string => Buffer.from(value, "base64url").toString("utf8");
 
-/** Подписанный токен сессии для клиента (по умолчанию 30 дней). */
-export function signSession(user: Partial<UserRow>, ttlMs = SESSION_TTL_MS): string {
+/** Подписанный БЕССРОЧНЫЙ токен сессии: действует до явного «Выйти». */
+export function signSession(user: Partial<UserRow>, _ttlMs?: number): string {
   const payload: SessionPayload = {
     uid: String(user.id || ""),
     nickname: String(user.nickname || ""),
     login: String(user.login || ""),
     role: String(user.role || ""),
-    exp: Date.now() + ttlMs,
   };
   const body = b64uEncode(JSON.stringify(payload));
   return `${body}.${hmacHex(sessionSecret(), `session:${body}`)}`;
 }
 
-/** Проверка подписи и срока токена. Возвращает null, если токен недействителен. */
+/** Проверка подписи токена. Срок годности НЕ проверяется — сессия бессрочная. */
 export function readSessionToken(token: unknown): SessionPayload | null {
   const raw = String(token || "").trim();
   if (!raw) return null;
@@ -135,16 +135,11 @@ export function readSessionToken(token: unknown): SessionPayload | null {
   try {
     const payload = JSON.parse(b64uDecode(body)) as SessionPayload;
     if (!payload?.uid) return null;
-    if (Number(payload.exp) <= Date.now()) return null;
     return payload;
   } catch {
     return null;
   }
 }
-
-/** Остаток жизни токена (мс) — для «скользящего» продления. */
-export const sessionLeftMs = (payload: SessionPayload | null): number =>
-  payload ? Math.max(0, Number(payload.exp) - Date.now()) : 0;
 
 /* -------------------------- Утилиты -------------------------- */
 

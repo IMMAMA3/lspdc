@@ -5,7 +5,7 @@
  *  Все операции выполняются на сервере и работают с PostgreSQL
  *  через lib/store.ts. Клиент получает только результат.
  *
- *  Сессия: HMAC-токен на 30 дней (lib/security.ts). Ошибка базы
+ *  Сессия: бессрочный HMAC-токен (lib/security.ts), cookie на 10 лет. Ошибка базы
  *  никогда не превращается в «Сессия истекла»: клиенту уходит
  *  unavailable (502), и он повторяет запрос.
  * ============================================================
@@ -27,6 +27,7 @@ import {
   type Matrix,
 } from "./rbac";
 import { applicationCode, hashPassword, isUuid, readSessionToken, sha256Hex, signSession, verifyPassword } from "./security";
+import { normalizePrefixes, PREFIX_SETTING_KEY } from "./prefixDesign";
 import {
   deleteReport,
   deleteUser,
@@ -539,7 +540,7 @@ export const opSync: OpFn = async (se) => {
   const blocked = needProfile(se);
   if (blocked) return blocked;
 
-  const [users, balances, history, reports, form, payouts, integrations] = await Promise.all([
+  const [users, balances, history, reports, form, payouts, integrations, prefixes] = await Promise.all([
     selectUsers().then((rows) => rows.map(publicUser)).catch(() => []),
     selectBalances().then((rows) => rows.map(balanceView)).catch(() => []),
     selectHistory(200).then((rows) => rows.map(historyView)).catch(() => []),
@@ -549,6 +550,8 @@ export const opSync: OpFn = async (se) => {
     loadReportForm().catch(() => null),
     getSetting<any>("payouts").catch(() => null),
     getSetting<any>("integrations").catch(() => null),
+    // Дизайн префиксов (бейджей) должностей: нужен шапке профиля и таблицам
+    getSetting<any>(PREFIX_SETTING_KEY).catch(() => null),
   ]);
 
   const manageMoney = legacyPerm(se.profile, "manage_balance");
@@ -561,6 +564,7 @@ export const opSync: OpFn = async (se) => {
     form,
     payouts: payouts || { values: {} },
     integrations: integrations || {},
+    prefixes: normalizePrefixes(prefixes),
   };
 
   if (canPerm(se.profile, "can_view_academy_apps", se.matrix)) {
@@ -783,6 +787,24 @@ export const opRbacSave: OpFn = async (se, body) => {
   await upsertRolePermissions(matrix);
   invalidateMatrix();
   return ok({ matrix });
+};
+
+/** Дизайн префиксов (бейджей) должностей — читают все вошедшие. */
+export const opPrefixesGet: OpFn = async (se) => {
+  const blocked = needProfile(se);
+  if (blocked) return blocked;
+  const raw = await getSetting<any>(PREFIX_SETTING_KEY).catch(() => null);
+  return ok({ prefixes: normalizePrefixes(raw) });
+};
+
+/** Сохранение дизайна префиксов — только Developer. */
+export const opPrefixesSave: OpFn = async (se, body) => {
+  const blocked = needProfile(se);
+  if (blocked) return blocked;
+  if (!isDev(se.profile)) return deny("Настраивать дизайн префиксов может только Developer.");
+  const prefixes = normalizePrefixes(body?.prefixes);
+  await putSetting(PREFIX_SETTING_KEY, prefixes);
+  return ok({ prefixes });
 };
 
 /** Идемпотентная миграция: приводит роли к 7 должностям PTD + Developer. */
@@ -1052,6 +1074,9 @@ export const OPS: Record<string, OpFn> = {
   rbacGet: opRbacGet,
   rbacSave: opRbacSave,
   migrateRbac: opMigrateRbac,
+  // дизайн префиксов (бейджей) должностей
+  prefixesGet: opPrefixesGet,
+  prefixesSave: opPrefixesSave,
   // публичные заявления
   academyCaptcha: opAcademyCaptcha,
   academyApply: opAcademyApply,
