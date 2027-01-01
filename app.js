@@ -69,15 +69,9 @@ async function dbCall(body, { timeout = 8000, retries = 2 } = {}) {
   throw last;
 }
 
-const PERMS = [
-  { key: "approve",            label: "Одобрение / отклонение отчётов" },
-  { key: "edit_reports",       label: "Редактирование отчётов" },
-  { key: "create_instructors", label: "Создание аккаунтов инструкторов" },
-  { key: "build_forms",        label: "Конструктор форм" },
-  { key: "set_payouts",        label: "Настройка выплат за экзамены" },
-  { key: "manage_balance",     label: "Списание с баланса сотрудников" },
-];
-
+/* Персональные legacy-доступы (approve / edit_reports / …) больше не выдаются
+   через интерфейс: права настраиваются матрицей «Права должностей».
+   Клиент лишь учитывает уже сохранённые флаги (см. LEGACY_TO_PERM). */
 const FIELD_TYPES = [
   { v: "text",     label: "Короткий ответ" },
   { v: "textarea", label: "Развёрнутый ответ" },
@@ -134,6 +128,7 @@ const S = {
   matrix: null,   // матрица прав должностей (rbac/roles.matrix)
   acForms: { academy: null, contract: null }, // две независимые формы заявлений (конструктор)
   rbac: null,     // метаданные RBAC от сервера (positions/perms)
+  prefixes: null, // дизайн префиксов (бейджей) должностей из app_settings
 };
 
 const uid = () => (crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).slice(2) + Date.now().toString(36));
@@ -240,15 +235,149 @@ const canManagePos = u => {
   if (positionOf(u) === "developer") return false;
   return posLevel(u) < posLevel();
 };
-const POS_ICON = {
-  student: "🎓", officer: "🛡", instructor: "📚", dc: "⭐",
-  commander: "🔰", assistant_curator: "🏅", curator: "👑", developer: "🛠",
+/* ============================================================
+   Префиксы (бейджи) должностей — вид настраивает Developer
+   ============================================================
+   Хранятся в PostgreSQL (app_settings → key = role_prefixes) и
+   применяются везде: шапка профиля, «Состав и доступы», отчёты,
+   модальные окна. Иконки — инлайновые SVG в стиле lucide (без React). */
+const PREFIX_ICONS = {
+  king: '<path d="M11.56 3.27a.5.5 0 0 1 .88 0l2.95 5.6a1 1 0 0 0 1.52.3l4.28-3.67a.5.5 0 0 1 .8.52l-2.84 10.25a1 1 0 0 1-.95.73H5.81a1 1 0 0 1-.96-.73L2.02 6.02a.5.5 0 0 1 .8-.52l4.27 3.66a1 1 0 0 0 1.52-.3z"/><path d="M5 21h14"/>',
+  shield: '<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/>',
+  guard: '<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/>',
+  star: '<path d="M11.53 2.3a.53.53 0 0 1 .94 0l2.31 4.68a2.12 2.12 0 0 0 1.6 1.16l5.16.76a.53.53 0 0 1 .3.9l-3.74 3.64a2.12 2.12 0 0 0-.61 1.88l.88 5.14a.53.53 0 0 1-.77.56l-4.62-2.43a2.12 2.12 0 0 0-1.97 0L6.4 21.01a.53.53 0 0 1-.77-.56l.88-5.14a2.12 2.12 0 0 0-.61-1.88L2.16 9.8a.53.53 0 0 1 .29-.9l5.17-.76a2.12 2.12 0 0 0 1.6-1.16z"/>',
+  terminal: '<path d="m4 17 6-6-6-6"/><path d="M12 19h8"/>',
+  arrow: '<path d="m6 17 5-5-5-5"/><path d="m13 17 5-5-5-5"/>',
+  target: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.5"/>',
+  cap: '<path d="M21.42 10.92a1 1 0 0 0-.02-1.84L12.83 5.18a2 2 0 0 0-1.66 0L2.6 9.08a1 1 0 0 0 0 1.83l8.57 3.91a2 2 0 0 0 1.66 0z"/><path d="M22 10v6"/><path d="M6 12.5V16a6 3 0 0 0 12 0v-3.5"/>',
+  cup: '<path d="M6 9h12v4a6 6 0 0 1-12 0z"/><path d="M6 9H4a2 2 0 0 0 0 4h1"/><path d="M18 9h2a2 2 0 0 1 0 4h-1"/><path d="M12 19v3"/><path d="M9 22h6"/>',
+  code: '<path d="m18 16 4-4-4-4"/><path d="m6 8-4 4 4 4"/><path d="m14.5 4-5 16"/>',
+  bolt: '<path d="M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z"/>',
+  fire: '<path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.07-2.14-.22-4.05 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.15.43-2.29 1-3a2.5 2.5 0 0 0 2.5 2.5z"/>',
+  key: '<path d="M2.59 17.41A2 2 0 0 0 2 18.83V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.17a2 2 0 0 0 1.41-.59l.81-.81a6.5 6.5 0 1 0-4-4z"/><circle cx="16.5" cy="7.5" r=".5" fill="currentColor"/>',
+  lock: '<rect width="18" height="11" x="3" y="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
+  gem: '<path d="M6 3h12l4 6-10 13L2 9Z"/><path d="M11 3 8 9l4 13 4-13-3-6"/><path d="M2 9h20"/>',
+  jet: '<path d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09z"/><path d="m12 15-3-3a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 7.5-6 11a22.35 22.35 0 0 1-4 2z"/><path d="M9 12H4s.55-3.03 2-4c1.62-1.08 5 0 5 0"/><path d="M12 15v5s3.03-.55 4-2c1.08-1.62 0-5 0-5"/>',
+  flag: '<path d="M4 22V4"/><path d="M4 4h11l-1.5 4L15 12H4z"/>',
+  eye: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/>',
 };
+const PREFIX_ICON_LABELS = {
+  king: "Корона", shield: "Щит", guard: "Щит с галочкой", star: "Звезда",
+  terminal: "Терминал", arrow: "Шеврон", target: "Мишень", cap: "Академия",
+  cup: "Кубок", code: "Код", bolt: "Молния", fire: "Пламя",
+  key: "Ключ", lock: "Замок", gem: "Кристалл", jet: "Ракета",
+  flag: "Флаг", eye: "Наблюдение",
+};
+const PREFIX_ICON_KEYS = Object.keys(PREFIX_ICONS);
+
+/* Префиксы по умолчанию — совпадают с серверными (lib/prefixDesign.ts).
+   Текст берём из POSITIONS, чтобы название должности никогда не расходилось. */
+const PREFIX_DEFAULT = {
+  student:           { text: POSITIONS.student.title,           icon: "cap",      color: "#CBD5E1", from: "#94A3B8", to: "#64748B", glow: 0,  shine: false, pulse: false },
+  officer:           { text: POSITIONS.officer.title,           icon: "shield",   color: "#93C5FD", from: "#3B82F6", to: "#2563EB", glow: 0,  shine: false, pulse: false },
+  instructor:        { text: POSITIONS.instructor.title,        icon: "guard",    color: "#7DD3FC", from: "#0EA5E9", to: "#0891B2", glow: 0,  shine: false, pulse: false },
+  dc:                { text: POSITIONS.dc.title,                icon: "star",     color: "#A5B4FC", from: "#6366F1", to: "#4F46E5", glow: 15, shine: false, pulse: false },
+  commander:         { text: POSITIONS.commander.title,         icon: "bolt",     color: "#C4B5FD", from: "#8B5CF6", to: "#6D28D9", glow: 30, shine: false, pulse: false },
+  assistant_curator: { text: POSITIONS.assistant_curator.title, icon: "cup",      color: "#F0ABFC", from: "#D946EF", to: "#A855F7", glow: 45, shine: true,  pulse: false },
+  curator:           { text: POSITIONS.curator.title,           icon: "king",     color: "#FCD34D", from: "#F59E0B", to: "#C99A3C", glow: 55, shine: true,  pulse: true },
+  developer:         { text: POSITIONS.developer.title,         icon: "terminal", color: "#FFFFFF", from: "#7C3AED", to: "#DB2777", glow: 70, shine: true,  pulse: true },
+};
+const HEX6 = /^#[0-9A-Fa-f]{6}$/;
+const pfxHex = (v, fallback) => (HEX6.test(String(v ?? "").trim()) ? String(v).trim().toUpperCase() : fallback);
+const pfxNum = (v, fallback, min = 0, max = 100) => {
+  const n = Number(v);
+  return Number.isFinite(n) ? Math.min(max, Math.max(min, Math.round(n))) : fallback;
+};
+const pfxBool = (v, fallback) => (v === undefined || v === null ? fallback : v === true);
+/* #RRGGBB + прозрачность → rgba() — для градиента фона и свечения */
+const hexToRgba = (hex, alpha = 1) => {
+  const src = pfxHex(hex, "#4DA3FF").slice(1);
+  const num = parseInt(src, 16);
+  const a = Math.min(1, Math.max(0, Number(alpha) || 0));
+  return `rgba(${(num >> 16) & 255},${(num >> 8) & 255},${num & 255},${a.toFixed(3)})`;
+};
+
+/* Нормализация дизайна: 8 должностей, только допустимые поля */
+const normPrefixes = raw => {
+  const src = raw && typeof raw === "object" ? raw : {};
+  const out = {};
+  for (const key of Object.keys(POSITIONS)) {
+    const def = PREFIX_DEFAULT[key];
+    const v = src[key] && typeof src[key] === "object" ? src[key] : {};
+    const text = String(v.text ?? def.text).trim().slice(0, 32);
+    out[key] = {
+      text: text || def.text,
+      icon: PREFIX_ICONS[v.icon] ? v.icon : def.icon,
+      color: pfxHex(v.color, def.color),
+      from: pfxHex(v.from, def.from),
+      to: pfxHex(v.to, def.to),
+      glow: pfxNum(v.glow, def.glow),
+      shine: pfxBool(v.shine, def.shine),
+      pulse: pfxBool(v.pulse, def.pulse),
+    };
+  }
+  return out;
+};
+const prefixOf = pos => (S.prefixes && S.prefixes[pos]) || PREFIX_DEFAULT[pos] || null;
+
+const pfxIcon = (name, cls = "pfx-ico") =>
+  `<svg class="${cls}" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor"
+    stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${PREFIX_ICONS[name] || PREFIX_ICONS.shield}</svg>`;
+
+/* Бейдж должности: цвет текста, градиент фона, иконка, свечение, блик */
+function prefixBadge(pos, cfg, { cls = "", lg = false } = {}) {
+  const p = cfg || prefixOf(pos);
+  if (!p) return "";
+  const glow = pfxNum(p.glow, 0);
+  const shadow = glow > 0
+    ? `box-shadow:0 0 ${Math.round(6 + glow * 0.24)}px ${hexToRgba(p.from, 0.16 + glow * 0.0042)},` +
+      `0 0 ${Math.round(14 + glow * 0.36)}px ${hexToRgba(p.to, 0.1 + glow * 0.003)};`
+    : "";
+  const style = `color:${p.color};border-color:${hexToRgba(p.color, 0.5)};` +
+    `background:linear-gradient(120deg,${hexToRgba(p.from, 0.34)},${hexToRgba(p.to, 0.2)});${shadow}`;
+  const classes = ["chip", "pos", "pfx", p.pulse ? "pfx-pulse" : "", p.shine ? "pfx-shine" : "", lg ? "pfx-lg" : "", cls]
+    .filter(Boolean).join(" ");
+  return `<span class="${classes}" style="${style}">${pfxIcon(p.icon)}<span class="pfx-text">${esc(p.text)}</span></span>`;
+}
+
 const posBadge = u => {
   const pos = positionOf(u);
+  if (!pos) return "";
   const cls = pos === "developer" ? "pos-dev" : "pos-" + (POSITIONS[pos]?.level || 1);
-  return `<span class="chip pos ${cls}">${POS_ICON[pos] || "•"} ${esc(pos === "developer" ? "Developer" : (POSITIONS[pos]?.title || u.rank || "—"))}</span>`;
+  return prefixBadge(pos, null, { cls });
 };
+
+/* Шапка профиля (справа вверху): ник + настроенный бейдж должности */
+function renderUserChip() {
+  const p = S.profile;
+  if (!p) return;
+  const nameEl = document.getElementById("uiUserName");
+  const roleEl = document.getElementById("uiUserRole");
+  const avEl = document.getElementById("uiUserAvatar");
+  if (nameEl) nameEl.textContent = nickOf(p);
+  if (roleEl) roleEl.innerHTML = posBadge(p);
+  if (avEl) avEl.textContent = nickOf(p).trim().charAt(0).toUpperCase();
+}
+
+/* Применение дизайна с сервера: шапка + таблицы. Несохранённый черновик
+   редактора не сбрасываем — иначе фоновый опрос стирал бы правки. */
+function applyPrefixes(raw) {
+  S.prefixes = normPrefixes(raw);
+  if (S.view !== "prefixes") pfxDraft = null;
+  renderUserChip();
+  if (S.view === "users") updateUsersTable();
+}
+
+/* Загрузка дизайна префиксов (app_settings → role_prefixes) */
+async function loadPrefixes() {
+  try {
+    const res = await dbCall({ op: "prefixesGet" });
+    if (res?.prefixes) applyPrefixes(res.prefixes);
+  } catch (e) {
+    console.error("Префиксы:", e?.code || e?.message || e);
+  }
+  return S.prefixes;
+}
 /* Варианты поля (options) — только непустые строки, без дублей */
 const fieldOptions = f => {
   const seen = new Set();
@@ -485,9 +614,7 @@ function enterApp() {
     document.getElementById("btnLogout").onclick = doLogout;
   }
   // Шапка профиля — точечно, БЕЗ перерисовки вью (иначе фоновый опрос сбрасывал формы)
-  document.getElementById("uiUserName").textContent = nickOf(S.profile);
-  document.getElementById("uiUserRole").textContent = posTitle(S.profile);
-  document.getElementById("uiUserAvatar").textContent = nickOf(S.profile).trim().charAt(0).toUpperCase();
+  renderUserChip();
   if (!appRendered) {
     appRendered = true; // полный рендер интерфейса — один раз за вход
     renderNav();
@@ -495,6 +622,8 @@ function enterApp() {
     refetchReports(); // загрузка отчётов под новые права (профиль уже известен)
     // Матрица прав из БД: после ответа уточняем набор вкладок и перерисовываем
     loadRbac().then(() => { renderNav(); safeRenderView(); });
+    // Дизайн префиксов (бейджей должностей) — шапка профиля и таблицы
+    loadPrefixes().then(() => { renderUserChip(); safeRenderView(); });
   }
   hideBootOverlay(); // данные загружены — снимаем оверлей и открываем готовый дашборд
 }
@@ -509,7 +638,7 @@ const editingGuard = () => {
   return false;
 };
 // Экраны с формами: полный рендер запрещён всегда (только точечные обновления списков)
-const isFormView = () => ["fill", "users", "builder", "payroll", "academy_form", "rbac"].includes(S.view);
+const isFormView = () => ["fill", "users", "builder", "payroll", "academy_form", "rbac", "prefixes"].includes(S.view);
 // Перерисовать вью, только если это не собьёт ввод пользователя
 const safeRenderView = () => {
   if (!S.inApp || isFormView() || editingGuard()) return;
@@ -552,11 +681,7 @@ const applyUsers = users => {
       }
       // Фоновое обновление: профиль обновляем тихо, формы и вью НЕ трогаем
       S.profile = me;
-      if (document.getElementById("uiUserName").textContent !== nickOf(me)) {
-        document.getElementById("uiUserName").textContent = nickOf(me);
-        document.getElementById("uiUserRole").textContent = posTitle(me);
-        document.getElementById("uiUserAvatar").textContent = nickOf(me).trim().charAt(0).toUpperCase();
-      }
+      if (document.getElementById("uiUserName").textContent !== nickOf(me)) renderUserChip();
       if (S.view === "users") updateUsersTable(); // фоновый список сотрудников справа
       return;
     } else if (S.profile || S.inApp) {
@@ -581,6 +706,8 @@ const applySync = data => {
   if (data.payouts !== undefined) S.payouts = data.payouts?.values || {};
   if (data.integrations !== undefined) S.integrations = data.integrations || {};
   if (Array.isArray(data.academy)) { S.academy = data.academy; S.academyLoaded = true; }
+  // Дизайн префиксов (бейджей) должностей — применяется к шапке и таблицам
+  if (data.prefixes) applyPrefixes(data.prefixes);
   if (!S.form && isDev()) {
     dbCall({ op: "set", col: "form", id: "current", data: defaultForm() })
       .catch(e => console.error("Не удалось создать форму по умолчанию:", e));
@@ -673,7 +800,7 @@ const PTD_BASE = (() => {
   const i = p.indexOf("/ptd");
   return i >= 0 ? p.slice(0, i) + "/ptd" : "/ptd";
 })();
-const VIEWS_URL = ["dash", "reports", "fill", "payroll", "staff", "logs", "cadets", "builder", "users", "academy", "academy_form", "rbac"];
+const VIEWS_URL = ["dash", "reports", "fill", "payroll", "staff", "logs", "cadets", "builder", "users", "academy", "academy_form", "rbac", "prefixes"];
 
 function viewFromUrl() {
   const p = String(location.pathname || "");
@@ -718,6 +845,7 @@ const NAV_ICONS = {
   logs: '<path d="M15 12h-5"/><path d="M15 8h-5"/><path d="M19 17V5a2 2 0 0 0-2-2H4"/><path d="M8 21h12a2 2 0 0 0 2-2v-1a1 1 0 0 0-1-1H11a1 1 0 0 0-1 1v1a2 2 0 1 1-4 0V5a2 2 0 1 0-4 0v2a1 1 0 0 0 1 1h3"/>',
   users: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.9"/><path d="M16 3.1a4 4 0 0 1 0 7.8"/>',
   rbac: '<path d="M2.6 17.4A2 2 0 0 0 2 18.8V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.2a2 2 0 0 0 1.4-.6l.8-.8a6.5 6.5 0 1 0-4-4z"/><circle cx="16.5" cy="7.5" r=".5" fill="currentColor"/>',
+  palette: '<circle cx="13.5" cy="6.5" r=".5" fill="currentColor"/><circle cx="17.5" cy="10.5" r=".5" fill="currentColor"/><circle cx="8.5" cy="7.5" r=".5" fill="currentColor"/><circle cx="6.5" cy="12.5" r=".5" fill="currentColor"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.93 0 1.65-.75 1.65-1.69 0-.44-.18-.83-.44-1.12-.29-.29-.44-.65-.44-1.13a1.64 1.64 0 0 1 1.67-1.67h2c3.05 0 5.55-2.5 5.55-5.55C21.97 6.01 17.46 2 12 2z"/>',
   chevron: '<path d="m6 9 6 6 6-6"/>',
 };
 
@@ -762,6 +890,7 @@ function navGroups() {
         isDev() || legacyCan("create_instructors") || can("can_manage_staff")
           ? { id: "users", label: "Состав и доступы", icon: "users" } : null,
         isDev() ? { id: "rbac", label: "Права должностей", icon: "rbac" } : null,
+        isDev() ? { id: "prefixes", label: "Дизайн префиксов", icon: "palette" } : null,
       ],
     },
   ];
@@ -916,6 +1045,7 @@ function renderView() {
   if (S.view === "academy")  { v.innerHTML = viewAcademy(); bindAcademy(); }
   if (S.view === "academy_form") { v.innerHTML = viewAcademyForm(); bindAcademyForm(); }
   if (S.view === "rbac")     { v.innerHTML = viewRbac(); bindRbac(); }
+  if (S.view === "prefixes") { v.innerHTML = viewPrefixes(); bindPrefixes(); }
 }
 /* ---------- Статусы / роутер-хелперы ---------- */
 const STATUS_RU = { pending: "На рассмотрении", approved: "Одобрен", rejected: "Отклонён" };
@@ -1040,7 +1170,7 @@ function viewReports() {
     const firstVal = f0 ? String(r.answers?.[f0.id] ?? "—") : "—";
     return `<tr>
       <td data-l="Отчёт">#${r.id.slice(0, 5).toUpperCase()}<span class="sub">${fmt(r.submittedAt)}</span></td>
-      <td data-l="Инструктор">${esc(inst ? inst.name : r.instructorName || "—")}<span class="sub">${esc(inst ? inst.rank : "")}</span></td>
+      <td data-l="Инструктор"><b>${esc(inst ? nickOf(inst) : r.instructorName || "—")}</b><span class="sub">${inst ? posBadge(inst) : ""}</span></td>
       <td data-l="Курсант">${esc(firstVal.length > 24 ? firstVal.slice(0, 24) + "…" : firstVal)}</td>
       <td data-l="Статус">${statusChip(r.status)}</td>
       <td><div class="fb-toolbar">
@@ -1197,7 +1327,7 @@ function openReview(id, editMode, approveMode = false, rejectMode = false) {
 
   openModal(`
     <h3>${title}</h3>
-    <div class="modal-sub">#${r.id.slice(0, 5).toUpperCase()} · ${esc(inst ? inst.name + " · " + inst.rank : r.instructorName || "")} · ${fmt(r.submittedAt)} ${statusChip(r.status)}</div>
+    <div class="modal-sub">#${r.id.slice(0, 5).toUpperCase()} · ${esc(inst ? nickOf(inst) : r.instructorName || "")} ${inst ? posBadge(inst) : ""} · ${fmt(r.submittedAt)} ${statusChip(r.status)}</div>
     <div class="qa" id="reviewAnswers">${qa}</div>
     ${approveMode && paid > 0 ? `<div class="hint" style="margin-top:10px">💡 При одобрении инструктору будет зачислено <b style="color:var(--ok)">${fmtMoney(paid)}</b></div>` : ""}
     ${review ? `<div class="review-box" style="margin-top:14px">
@@ -1421,10 +1551,7 @@ function viewUsers() {
         <label class="field"><span>Пароль (мин. 6)</span><input id="uPass" type="text" placeholder="••••••" required></label>
       </div>
       <label class="field"><span>Должность (role)</span><select id="uPosition">${creatable}</select></label>
-      ${isDev() ? `<div><span style="font-size:12px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.6px">Доп. доступы (legacy)</span>
-        <div class="grid" style="gap:8px;margin-top:8px">
-          ${PERMS.map(p => `<label class="check-row"><input type="checkbox" data-perm="${p.key}"> ${p.label}</label>`).join("")}
-        </div></div>` : ""}
+      <div class="hint">Права новой должности настраиваются в матрице «Права должностей» — персональные legacy-доступы больше не нужны.</div>
       <button class="btn btn-primary btn-block shine" type="submit">Создать аккаунт <span class="arrow">→</span></button>
       <div id="userError" class="form-error" hidden></div>
     </form>` : `<div class="glass card hint">Создавать аккаунты может Developer или руководитель с правом «Управление составом» (can_manage_staff).</div>`}
@@ -1443,8 +1570,8 @@ const skeletonRows = (cols = 4, rows = 4) => `
   </div>`;
 
 /* Разметка списка сотрудников — общая для рендера вью и фоновых обновлений.
-   Колонки строго: «Сотрудник» (nickname) и «Логин» (login).
-   В колонке «Должность» — только бейдж: должность меняется кнопкой «Назначить» или ✏️. */
+   Колонки строго: «Сотрудник» (один основной ник), «Логин», «Должность» (бейдж).
+   В «Действиях» — только ✏️ (ник / пароль / должность в одном окне) и удаление. */
 function usersTableHtml() {
   if (!S.usersLoaded) return skeletonRows(4, 4);
   if (!S.users.length) return `<div class="empty">Сотрудников пока нет — создайте первый аккаунт 👤</div>`;
@@ -1452,16 +1579,15 @@ function usersTableHtml() {
     const canEdit = canManagePos(u);
     const editsOrder = !!u.pending; // оптимистичная строка «в процессе»
     return `<tr class="${editsOrder ? "row-pending" : ""}" data-uid="${esc(u.id)}">
-      <td data-l="Сотрудник">
-        <b class="cell-nick">${esc(nickOf(u))}</b>
-        <span class="sub">${esc(u.name && u.name !== nickOf(u) ? u.name : (u.positionTitle || ""))}</span>
-      </td>
+      <td data-l="Сотрудник"><b class="cell-nick">${esc(nickOf(u))}</b></td>
       <td data-l="Логин"><code class="login-code">${esc(loginOf(u))}</code></td>
       <td data-l="Должность">${posBadge(u)}</td>
       <td><div class="fb-toolbar">
-        ${canEdit ? `<button class="btn btn-sm btn-ghost" data-staff-edit="${esc(u.id)}" title="Изменить ник / логин / пароль">✏️</button>
-          <button class="btn btn-sm" data-pos-set="${esc(u.id)}">Назначить</button>` : ""}
-        ${u.id !== myId() ? `<button class="btn btn-sm btn-bad" data-del-u="${esc(u.id)}">✕</button>` : `<span class="muted" style="font-size:12px">это вы</span>`}
+        ${canEdit ? `<button class="btn btn-sm btn-ghost btn-icon" data-staff-edit="${esc(u.id)}" title="Изменить ник, пароль и должность" aria-label="Изменить сотрудника">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8"
+               stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>
+        </button>` : ""}
+        ${u.id !== myId() ? `<button class="btn btn-sm btn-bad btn-icon" data-del-u="${esc(u.id)}" title="Удалить аккаунт" aria-label="Удалить аккаунт">✕</button>` : `<span class="muted" style="font-size:12px">это вы</span>`}
       </div></td>
     </tr>`;
   }).join("");
@@ -1469,7 +1595,7 @@ function usersTableHtml() {
       <thead><tr><th>Сотрудник</th><th>Логин</th><th>Должность</th><th>Действия</th></tr></thead>
       <tbody>${rows}</tbody>
     </table>
-    <div class="hint" style="padding:12px 14px;border-top:1px solid var(--stroke)">Права определяет матрица «Права должностей». Назначать можно только должности ниже своей: Curator управляет всеми до Assist. Curator, Developer — любыми. Ник и логин хранятся в постоянной БД и не меняются при смене должности.</div>`;
+    <div class="hint" style="padding:12px 14px;border-top:1px solid var(--stroke)">Права определяет матрица «Права должностей». Назначать можно только должности ниже своей: Curator управляет всеми до Assist. Curator, Developer — любыми. Ник, пароль и должность меняются в одном окне (✏️). Ник и логин хранятся в постоянной БД и не меняются при смене должности.</div>`;
 }
 
 function bindUsers() {
@@ -1482,8 +1608,6 @@ function bindUsers() {
     const login = loginNorm(document.getElementById("uLogin").value);
     const pass = document.getElementById("uPass").value.trim();
     const role = document.getElementById("uPosition")?.value || "student";
-    const perms = {};
-    document.querySelectorAll("[data-perm]").forEach(c => { if (c.checked) perms[c.dataset.perm] = true; });
     const submit = e.target.querySelector('button[type="submit"]');
     const original = submit.innerHTML;
     const fail = msg => { err.hidden = false; err.textContent = msg; toast(msg, "bad"); };
@@ -1502,14 +1626,14 @@ function bindUsers() {
       id: tempId, nickname, name: nickname.replace(/_/g, " "), login,
       position: role, positionLevel: POSITIONS[role].level,
       positionTitle: POSITIONS[role].title, rank: POSITIONS[role].title,
-      perms, pending: true,
+      pending: true,
     };
     S.users = [optimistic, ...S.users];
     updateUsersTable();
     submit.disabled = true;
     submit.innerHTML = "⏳ Создание...";
     try {
-      const res = await dbCall({ op: "staffCreate", nickname, login, password: pass, role, perms }, { timeout: 10000, retries: 0 });
+      const res = await dbCall({ op: "staffCreate", nickname, login, password: pass, role }, { timeout: 10000, retries: 0 });
       const created = res?.user;
       S.users = S.users.map(u => u.id === tempId ? (created || { ...optimistic, pending: false }) : u);
       updateUsersTable();
@@ -1589,48 +1713,8 @@ function openStaffEdit(id) {
   };
 }
 
-/* Назначение должности: выбор в модальном окне (в строке таблицы дублирующего select нет) */
-function openPositionAssign(id) {
-  const u = S.users.find(x => x.id === id);
-  if (!u || !canManagePos(u)) return;
-  const current = positionOf(u);
-  openModal(`
-    <h3>Назначить должность</h3>
-    <div class="modal-sub">${posBadge(u)} · ${esc(nickOf(u))}</div>
-    <label class="field"><span>Новая должность</span>
-      <select id="posAssignSel">${posOptionsHtml(isDev(), current)}</select></label>
-    <div class="modal-actions">
-      <button class="btn btn-ghost" data-close>Отмена</button>
-      <button class="btn btn-primary shine" id="posAssignSave">Назначить</button>
-    </div>`);
-  const btn = document.getElementById("posAssignSave");
-  btn.onclick = async () => {
-    const role = document.getElementById("posAssignSel").value;
-    if (!role || role === current) { closeModal(); return; }
-    const prev = { ...u };
-    // Optimistic UI: должность меняется мгновенно, запрос уходит фоном
-    Object.assign(u, {
-      position: role, positionTitle: POSITIONS[role].title,
-      rank: POSITIONS[role].title, positionLevel: POSITIONS[role].level,
-    });
-    closeModal();
-    updateUsersTable();
-    toast(`«${nickOf(u)}» → ${POSITIONS[role].title}`, "ok");
-    try {
-      const res = await dbCall({ op: "assignPosition", id, position: role }, { timeout: 10000, retries: 0 });
-      if (res?.user) Object.assign(u, res.user);
-      updateUsersTable();
-    } catch (ex) {
-      Object.assign(u, prev); // откат должности при ошибке
-      updateUsersTable();
-      toast(authErrorRu(ex), "bad");
-    }
-  };
-}
-
 /* Перепривязка обработчиков списка сотрудников (оптимистичные действия) */
 function bindUsersTable() {
-  document.querySelectorAll("[data-pos-set]").forEach(b => b.onclick = () => openPositionAssign(b.dataset.posSet));
   document.querySelectorAll("[data-staff-edit]").forEach(b => b.onclick = () => openStaffEdit(b.dataset.staffEdit));
   document.querySelectorAll("[data-del-u]").forEach(b => b.onclick = async () => {
     const u = S.users.find(x => x.id === b.dataset.delU);
@@ -2515,6 +2599,176 @@ function bindRbac() {
   };
 }
 
+/* ============================================================
+   Вкладка «Дизайн префиксов» — редактор бейджей (только Developer)
+   ============================================================ */
+let pfxDraft = null;    // черновик дизайна (все 8 должностей)
+let pfxSel = "curator"; // выбранная должность в редакторе
+
+const pfxPositions = () => Object.keys(POSITIONS);
+/* Черновик: берём сохранённый дизайн один раз, дальше правим локально */
+const pfxDraftInit = () => {
+  if (!pfxDraft) pfxDraft = normPrefixes(S.prefixes);
+  if (!pfxDraft[pfxSel]) pfxSel = "curator";
+  return pfxDraft;
+};
+
+function pfxTab(pos) {
+  const cfg = pfxDraft[pos];
+  return `<button type="button" class="pfx-tab ${pos === pfxSel ? "active" : ""}" data-pfx-sel="${pos}">
+    <span class="pfx-tab-name">${esc(cfg.text)}</span>
+    <span class="pfx-tab-key">${esc(POSITIONS[pos].title.replace(" of PTD", ""))} · ур. ${POSITIONS[pos].level}</span>
+  </button>`;
+}
+
+function viewPrefixes() {
+  if (!isDev())
+    return `<div class="page-head"><h2 class="grad-text">🎨 Дизайн префиксов</h2></div>
+      <div class="glass empty">Раздел доступен только Developer.</div>`;
+  const draft = pfxDraftInit();
+  const cur = draft[pfxSel];
+  return `
+  <div class="page-head">
+    <h2 class="grad-text">🎨 Дизайн префиксов</h2>
+    <div class="fb-toolbar">
+      <button class="btn btn-ghost" id="pfxReset" type="button">Сбросить к дефолту</button>
+      <button class="btn btn-primary shine" id="pfxSave" type="button">Сохранить префиксы</button>
+    </div>
+  </div>
+  <div class="grid grid-2" style="align-items:start">
+    <div class="glass card pfx-editor">
+      <div class="pfx-tabs">${pfxPositions().map(pfxTab).join("")}</div>
+      <label class="field"><span>Текст префикса</span>
+        <input id="pfxText" type="text" maxlength="32" value="${esc(cur.text)}" placeholder="Curator of PTD или DEV // ROOT"></label>
+      <div class="field"><span>Иконка</span>
+        <div class="pfx-icons">
+          ${PREFIX_ICON_KEYS.map(k => `<button type="button" class="pfx-icon-btn ${cur.icon === k ? "active" : ""}"
+            data-pfx-icon="${k}" title="${esc(PREFIX_ICON_LABELS[k] || k)}" aria-label="${esc(PREFIX_ICON_LABELS[k] || k)}">
+            ${pfxIcon(k, "pfx-ico-lg")}</button>`).join("")}
+        </div>
+      </div>
+      <div class="grid grid-3 pfx-colors">
+        <label class="field"><span>Цвет текста</span><input id="pfxColor" type="color" value="${cur.color}"></label>
+        <label class="field"><span>Градиент: от</span><input id="pfxFrom" type="color" value="${cur.from}"></label>
+        <label class="field"><span>Градиент: до</span><input id="pfxTo" type="color" value="${cur.to}"></label>
+      </div>
+      <div class="field"><span>Готовые пресеты</span>
+        <div class="pfx-presets">
+          ${PREFIX_PRESETS.map(p => `<button type="button" class="pfx-preset" data-pfx-preset="${p.key}"
+            style="--p-c:${p.color};--p-a:${p.from};--p-b:${p.to}">${esc(p.label)}</button>`).join("")}
+        </div>
+      </div>
+      <label class="field"><span>Свечение (glow): <b id="pfxGlowVal">${cur.glow}%</b></span>
+        <input id="pfxGlow" type="range" min="0" max="100" step="5" value="${cur.glow}"></label>
+      <div class="grid grid-2">
+        <label class="check-row"><input type="checkbox" id="pfxShine" ${cur.shine ? "checked" : ""}> Переливающийся блик</label>
+        <label class="check-row"><input type="checkbox" id="pfxPulse" ${cur.pulse ? "checked" : ""}> Пульсация свечения</label>
+      </div>
+      <div class="hint">Настройки применяются ко всему сайту сразу после сохранения: шапка профиля, «Состав и доступы», отчёты и модальные окна.</div>
+    </div>
+    <div class="glass card pfx-preview-card">
+      <b>Живое превью</b>
+      <div id="pfxPreview">${prefixPreviewHtml()}</div>
+    </div>
+  </div>`;
+}
+
+/* Живое превью: шапка профиля, таблица состава и крупный бейдж */
+function prefixPreviewHtml() {
+  const draft = pfxDraftInit();
+  const cur = draft[pfxSel];
+  const nick = nickOf(S.profile) || "Ivan_Petrov";
+  const login = loginOf(S.profile) || "ivan";
+  return `
+  <div class="pfx-preview">
+    <span class="pfx-preview-label">Шапка профиля (справа вверху)</span>
+    <div class="pfx-preview-row pfx-preview-head">
+      <b>${esc(nick)}</b><span class="user-sep" aria-hidden="true">·</span>${prefixBadge(pfxSel, cur)}
+      <span class="avatar">${esc(nick.trim().charAt(0).toUpperCase())}</span>
+    </div>
+    <span class="pfx-preview-label">Таблица «Состав и доступы»</span>
+    <div class="pfx-preview-table">
+      <table><tbody><tr>
+        <td><b class="cell-nick">${esc(nick)}</b></td>
+        <td><code class="login-code">${esc(login)}</code></td>
+        <td>${prefixBadge(pfxSel, cur)}</td>
+      </tr></tbody></table>
+    </div>
+    <span class="pfx-preview-label">Крупный вид (отчёты и модальные окна)</span>
+    <div class="pfx-preview-row">${prefixBadge(pfxSel, cur, { lg: true })}</div>
+    <div class="hint">Должность: <b>${esc(POSITIONS[pfxSel].title)}</b> · уровень ${POSITIONS[pfxSel].level}</div>
+  </div>`;
+}
+
+function bindPrefixes() {
+  if (!isDev()) return;
+  const draft = pfxDraftInit();
+  const cur = draft[pfxSel];
+  // Перерисовываем только превью — поле ввода не теряет фокус
+  const paint = () => {
+    const box = document.getElementById("pfxPreview");
+    if (box) box.innerHTML = prefixPreviewHtml();
+  };
+
+  document.querySelectorAll("[data-pfx-sel]").forEach(b => b.onclick = () => { pfxSel = b.dataset.pfxSel; renderView(); });
+  document.querySelectorAll("[data-pfx-icon]").forEach(b => b.onclick = () => { cur.icon = b.dataset.pfxIcon; renderView(); });
+  document.querySelectorAll("[data-pfx-preset]").forEach(b => b.onclick = () => {
+    const preset = PREFIX_PRESETS.find(x => x.key === b.dataset.pfxPreset);
+    if (!preset) return;
+    Object.assign(cur, { color: preset.color, from: preset.from, to: preset.to });
+    renderView();
+  });
+
+  const text = document.getElementById("pfxText");
+  if (text) text.oninput = e => { cur.text = e.target.value.slice(0, 32); paint(); };
+
+  const bindColor = (id, field) => {
+    const el = document.getElementById(id);
+    if (el) el.oninput = e => { cur[field] = pfxHex(e.target.value, cur[field]); paint(); };
+  };
+  bindColor("pfxColor", "color");
+  bindColor("pfxFrom", "from");
+  bindColor("pfxTo", "to");
+
+  const glow = document.getElementById("pfxGlow");
+  if (glow) glow.oninput = e => {
+    cur.glow = pfxNum(e.target.value, 0);
+    const out = document.getElementById("pfxGlowVal");
+    if (out) out.textContent = cur.glow + "%";
+    paint();
+  };
+  const shine = document.getElementById("pfxShine");
+  if (shine) shine.onchange = e => { cur.shine = e.target.checked; paint(); };
+  const pulse = document.getElementById("pfxPulse");
+  if (pulse) pulse.onchange = e => { cur.pulse = e.target.checked; paint(); };
+
+  const reset = document.getElementById("pfxReset");
+  if (reset) reset.onclick = () => {
+    pfxDraft = normPrefixes(null);
+    renderView();
+    toast("Черновик сброшен к префиксам по умолчанию — нажмите «Сохранить префиксы»", "");
+  };
+
+  const save = document.getElementById("pfxSave");
+  if (save) save.onclick = async () => {
+    const original = save.innerHTML;
+    save.disabled = true;
+    save.innerHTML = "⏳ Сохранение...";
+    try {
+      const res = await dbCall({ op: "prefixesSave", prefixes: pfxDraft }, { timeout: 10000, retries: 0 });
+      S.prefixes = normPrefixes(res?.prefixes || pfxDraft);
+      pfxDraft = normPrefixes(S.prefixes);
+      renderUserChip();
+      toast("Дизайн префиксов сохранён ✅", "ok");
+      renderView();
+    } catch (ex) {
+      toast(authErrorRu(ex), "bad");
+    }
+    save.disabled = false;
+    save.innerHTML = original;
+  };
+}
+
 /* ---------- Выплаты и баланс ---------- */
 function viewPayroll() {
   const manage = legacyCan("manage_balance");
@@ -2541,7 +2795,7 @@ function viewPayroll() {
       <thead><tr><th>Сотрудник</th><th>Баланс</th><th></th></tr></thead>
       <tbody>
         ${S.users.filter(u => u.role !== "developer").map(u => `<tr>
-          <td data-l="Сотрудник">${esc(u.name)}<span class="sub">${esc(u.rank)}</span></td>
+          <td data-l="Сотрудник">${esc(nickOf(u))}<span class="sub">${posBadge(u)}</span></td>
           <td data-l="Баланс" style="font-weight:800;color:${balanceOf(u.id) < 0 ? "var(--bad)" : "var(--ok)"}">${fmtMoney(balanceOf(u.id))}</td>
           <td><button class="btn btn-sm btn-bad" data-deduct="${u.id}">Списать</button></td>
         </tr>`).join("")}
@@ -2599,7 +2853,7 @@ function openDeduct(userId) {
   if (!u) return;
   openModal(`
     <h3>Списание с баланса</h3>
-    <div class="modal-sub">${esc(u.name)} · ${esc(u.rank)} · баланс: <b style="color:${balanceOf(u.id) < 0 ? "var(--bad)" : "var(--ok)"}">${fmtMoney(balanceOf(u.id))}</b></div>
+    <div class="modal-sub">${esc(nickOf(u))} ${posBadge(u)} · баланс: <b style="color:${balanceOf(u.id) < 0 ? "var(--bad)" : "var(--ok)"}">${fmtMoney(balanceOf(u.id))}</b></div>
     <div class="review-box">
       <label class="field"><span>Сумма ($)</span><input type="number" id="deductAmount" min="1" step="100" placeholder="например, 5000"></label>
       <label class="field"><span>Причина (обязательно)</span><textarea id="deductReason" placeholder="Например: выплачено в игре"></textarea></label>

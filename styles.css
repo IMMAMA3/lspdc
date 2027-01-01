@@ -567,6 +567,66 @@ tbody tr:hover{background:rgba(77,163,255,.05);box-shadow:inset 2px 0 0 var(--bl
   background:linear-gradient(120deg,#7C3AED,#DB2777 55%,#F5C66B);
   box-shadow:0 0 18px rgba(219,39,119,.45), 0 0 30px rgba(245,198,107,.22)}
 
+/* ---------- Префиксы (бейджи) должностей: иконка, блик, пульсация ---------- */
+/* Цвет текста, градиент фона и свечение приходят из app_settings (role_prefixes)
+   инлайновым style — здесь только геометрия и анимации. */
+.chip.pfx{position:relative;overflow:hidden;isolation:isolate;gap:7px}
+.chip.pfx .pfx-ico{width:14px;height:14px;flex:0 0 auto;opacity:.95}
+.chip.pfx .pfx-text{color:inherit;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:240px}
+.chip.pfx-lg{font-size:14.5px;padding:6px 14px;gap:8px}
+.chip.pfx-lg .pfx-ico{width:17px;height:17px}
+.chip.pfx-shine::after{content:"";position:absolute;inset:-40% -140%;pointer-events:none;
+  background:linear-gradient(105deg,transparent 42%,rgba(255,255,255,.7) 50%,transparent 58%);
+  animation:pfxGlint 4.5s ease-in-out infinite}
+@keyframes pfxGlint{0%,55%,100%{transform:translateX(-55%)}28%{transform:translateX(55%)}}
+.chip.pfx-pulse{animation:pfxPulse 3.2s ease-in-out infinite}
+@keyframes pfxPulse{0%,100%{filter:brightness(1)}50%{filter:brightness(1.22) saturate(1.15)}}
+/* Компактный бейдж в шапке профиля */
+.user-meta .chip.pos{font-size:11px;padding:2px 8px;gap:5px}
+.user-meta .chip.pos .pfx-ico{width:12px;height:12px}
+/* Кнопки-иконки в «Действиях» таблицы состава */
+.btn-sm.btn-icon{width:34px;height:34px;padding:0;flex:0 0 auto}
+
+/* ---------- Редактор «Дизайн префиксов» ---------- */
+.pfx-editor{display:grid;gap:14px}
+.pfx-tabs{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px}
+.pfx-tab{display:grid;gap:2px;text-align:left;padding:9px 11px;border-radius:12px;cursor:pointer;
+  border:1px solid var(--stroke);background:rgba(10,15,35,.4);color:var(--ink);
+  font:700 12.5px/1.2 "Segoe UI",sans-serif;transition:.18s var(--ease)}
+.pfx-tab:hover{border-color:var(--stroke-2);background:var(--glass-2)}
+.pfx-tab.active{border-color:rgba(139,92,246,.55);
+  background:linear-gradient(120deg,rgba(59,130,246,.24),rgba(139,92,246,.24));
+  box-shadow:0 0 0 1px rgba(139,92,246,.2)}
+.pfx-tab-name{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pfx-tab-key{font-size:10.5px;font-weight:600;color:var(--muted)}
+.pfx-icons{display:flex;flex-wrap:wrap;gap:7px}
+.pfx-icon-btn{width:42px;height:42px;display:grid;place-items:center;border-radius:12px;cursor:pointer;
+  border:1px solid var(--stroke);background:rgba(10,15,35,.45);color:var(--ink);
+  transition:transform .18s var(--ease), border-color .18s var(--ease), color .18s var(--ease)}
+.pfx-icon-btn:hover{border-color:var(--stroke-2);color:#fff;transform:translateY(-1px)}
+.pfx-icon-btn.active{border-color:rgba(139,92,246,.6);color:#fff;
+  background:linear-gradient(120deg,rgba(59,130,246,.28),rgba(139,92,246,.28));
+  box-shadow:0 0 0 1px rgba(139,92,246,.22)}
+.pfx-ico-lg{width:19px;height:19px}
+.pfx-colors input[type=color]{height:44px;padding:4px;cursor:pointer;background:rgba(10,15,35,.45)}
+.pfx-presets{display:flex;flex-wrap:wrap;gap:8px}
+.pfx-preset{display:inline-flex;align-items:center;gap:8px;height:36px;padding:0 13px;border-radius:11px;
+  cursor:pointer;font:700 12.5px/1 "Segoe UI",sans-serif;color:var(--ink);
+  border:1px solid var(--stroke);background:rgba(10,15,35,.45);transition:.18s var(--ease)}
+.pfx-preset::before{content:"";width:14px;height:14px;border-radius:50%;flex:0 0 auto;
+  background:linear-gradient(135deg,var(--p-a),var(--p-b));box-shadow:0 0 10px var(--p-a)}
+.pfx-preset:hover{border-color:var(--stroke-2);transform:translateY(-1px)}
+.pfx-preview-card{display:grid;gap:12px}
+.pfx-preview{display:grid;gap:10px}
+.pfx-preview-label{font-size:10.5px;font-weight:800;letter-spacing:.8px;text-transform:uppercase;color:var(--muted)}
+.pfx-preview-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:12px 14px;
+  border:1px solid var(--stroke);border-radius:14px;background:rgba(10,15,35,.4)}
+.pfx-preview-head b{font-size:13.5px}
+.pfx-preview-table{border:1px solid var(--stroke);border-radius:14px;background:rgba(10,15,35,.4);overflow:auto}
+.pfx-preview-table table{font-size:13px}
+.pfx-preview-table td{padding:10px 12px;border-bottom:none}
+@media(max-width:520px){.pfx-tabs{grid-template-columns:1fr}}
+
 /* ---------- Скелетоны и «оптимистичные» состояния ---------- */
 .skel-list{display:grid;gap:10px;padding:14px}
 .skel-row-item{display:grid;grid-template-columns:1.4fr .8fr 1fr .5fr;gap:14px;align-items:center;

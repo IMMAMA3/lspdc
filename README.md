@@ -164,6 +164,7 @@ ESM-JS при CommonJS-пакете → `SyntaxError: Cannot use import statemen
 | `deduct` | списание с баланса | `manage_balance` |
 | `rbacGet`, `rbacSave` | матрица прав | чтение — вход, запись — Developer |
 | `migrateRbac` | приведение ролей к 7 должностям | Developer |
+| `prefixesGet`, `prefixesSave` | дизайн префиксов (бейджей) должностей | чтение — вход, запись — Developer |
 | `academyFormGet` | публичные формы (Академия + Контракт) | — |
 | `academyCaptcha` | контрольный вопрос с HMAC-подписью | — |
 | `academyApply` | отправка заявки | — |
@@ -199,7 +200,7 @@ curl -X POST https://lspdc.vercel.app/api/auth/logout
 | `role_permissions` | `role`, `permissions` (jsonb-массив), `updated_at` |
 | `reports` | `id`, `author_id`, `author_nickname`, `type`, `content` (`{answers, formSnapshot}`), `status`, `reviewer_nickname`, `review_comment`, `payout`, `created_at`, `reviewed_at` |
 | `applications` | `id`, `app_type` (`academy`/`contract`), `nickname`, `nickname_norm`, `level`, `answers`, `form_snapshot`, `status`, `reviewer_nickname`, `review_comment`, `ip_hash`, `code`, `created_at`, `reviewed_at` |
-| `app_settings` | `key` (`report_form`, `academy_form`, `contract_form`, `payouts`, `integrations`, `setup`), `value`, `updated_at` |
+| `app_settings` | `key` (`report_form`, `academy_form`, `contract_form`, `payouts`, `integrations`, `setup`, `role_prefixes`), `value`, `updated_at` |
 | `balances` | `user_id`, `amount` |
 | `history` | `id`, `user_id`, `user_name`, `amount`, `type`, `reason`, `at`, `by` |
 | `rate_limits` | `key`, `at` — кулдаун публичных заявок (10 минут) |
@@ -229,6 +230,27 @@ curl -X POST https://lspdc.vercel.app/api/auth/logout
 Старые персональные флаги (`approve`, `edit_reports`, `create_instructors`, `build_forms`,
 `set_payouts`, `manage_balance`) продолжают работать как надстройка — данные из прежней версии
 не теряются, кнопка «Мигрировать» приводит роли к новой модели.
+
+### Дизайн префиксов (бейджей должностей)
+
+Вкладка **«Дизайн префиксов»** (`/ptd/prefixes`, только Developer) — визуальный редактор бейджа
+для каждой из 8 должностей:
+
+| Настройка | Значение |
+|---|---|
+| `text` | отображаемый текст (`Curator of PTD`, `DEV // ROOT`, …), до 32 символов |
+| `icon` | `king`, `shield`, `guard`, `star`, `terminal`, `arrow`, `target`, `cap`, `cup`, `code`, `bolt`, `fire`, `key`, `lock`, `gem`, `jet`, `flag`, `eye` (инлайновые SVG в стиле lucide) |
+| `color` | цвет текста (`#RRGGBB`) |
+| `from`, `to` | градиент фона (`#RRGGBB`) |
+| `glow` | сила неонового свечения, 0…100 |
+| `shine` | переливающийся блик |
+| `pulse` | пульсация свечения |
+
+Готовые пресеты: Золотой, Неоново-фиолетовый, Полицейский синий, Изумрудный, Красный.
+Настройки лежат в `app_settings` под ключом `role_prefixes` и нормализуются на сервере
+(`lib/prefixDesign.ts`), поэтому мусор из запроса не попадёт в базу. Применяются сразу после
+сохранения: шапка профиля справа вверху, «Состав и доступы», отчёты, выплаты и модальные окна.
+Редактор показывает живое превью — как бейдж выглядит в шапке профиля и в таблице состава.
 
 ## Сессия и пароли
 
