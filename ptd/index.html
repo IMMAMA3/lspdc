@@ -55,19 +55,38 @@
         <div class="badge-lspd small">LSPD</div>
         <div class="brand-text">Center</div>
       </a>
-      <nav class="tabs" id="navTabs"></nav>
+
+      <!-- Навигация: 5 групп в одну строку (рендерит app.js → renderNav) -->
+      <nav class="nav-main" id="navTabs" aria-label="Разделы LSPD OS"></nav>
+
       <div class="user-chip">
         <div class="user-meta">
           <b id="uiUserName"></b>
+          <span class="user-sep" aria-hidden="true">·</span>
           <span id="uiUserRole"></span>
         </div>
         <div class="avatar" id="uiUserAvatar"></div>
-        <button class="btn btn-ghost btn-icon" id="btnLogout" title="Выйти">⏻</button>
+        <button class="btn btn-ghost btn-icon" id="btnLogout" title="Выйти" aria-label="Выйти">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75"
+               stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/>
+            <polyline points="16 17 21 12 16 7"/>
+            <line x1="21" x2="9" y1="12" y2="12"/>
+          </svg>
+        </button>
       </div>
-      <button class="btn btn-ghost btn-icon" id="btnBurger" title="Меню" aria-label="Открыть меню">☰</button>
+
+      <button class="btn btn-ghost btn-icon" id="btnBurger" title="Меню" aria-label="Открыть меню" aria-expanded="false">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75"
+             stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <line x1="4" x2="20" y1="6" y2="6"/>
+          <line x1="4" x2="20" y1="12" y2="12"/>
+          <line x1="4" x2="20" y1="18" y2="18"/>
+        </svg>
+      </button>
     </header>
 
-    <!-- Мобильная навигация (выдвижное меню, видно только на телефонах) -->
+    <!-- Мобильная навигация (выдвижная панель, только на узких экранах) -->
     <div id="drawerOverlay" class="drawer-overlay"></div>
     <nav id="mobileNav" class="drawer glass" aria-label="Мобильное меню"></nav>
     <main class="content" id="views"></main>
