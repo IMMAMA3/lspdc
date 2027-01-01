@@ -195,6 +195,29 @@ const can = (p, perm) => !!p && (p.role === "developer" || p?.perms?.[perm] === 
 const isDev = p => p?.role === "developer";
 const isInst = p => p?.role === "instructor";
 const normLogin = s => String(s ?? "").toLowerCase().replace(/_/g, " ").replace(/\s+/g, " ").trim();
+
+/* ---------- Авторство отчёта (совместимость старых и новых записей) ---------- */
+/* Отчёты, созданные ДО переезда на /ptd, писали автора никнеймом/логином, а новые —
+   instructorId = id документа профиля. Поэтому «свой» отчёт определяем по ВСЕМ полям
+   автора и всем идентификаторам профиля, с нормализацией регистра и «_» ↔ пробел. */
+const normAuthorId = s => String(s ?? "").toLowerCase().replace(/_/g, " ").replace(/\s+/g, " ").trim();
+
+function profileKeys(p) {
+  if (!p) return [];
+  return [p.id, p.uid, p.userId, p.login, p.email, p.name, p.nick, p.author]
+    .map(normAuthorId).filter(Boolean);
+}
+
+function ownsReport(r, p) {
+  if (!r || !p) return false;
+  const keys = profileKeys(p);
+  if (!keys.length) return false;
+  const author = [
+    r.instructorId, r.userId, r.uid, r.authorId, r.login, r.nick,
+    r.author, r.instructor, r.instructorName, r.userName,
+  ].map(normAuthorId).filter(Boolean);
+  return author.some(v => keys.includes(v));
+}
 async function sha256Hex(s) {
   const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s));
   return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, "0")).join("");
@@ -263,7 +286,7 @@ async function opReview(se, db, body) {
   if (!can(p, "approve")) return deny("Нет права одобрять отчёты.");
   const r = await db.get(`reports/${body.id}`).catch(() => null);
   if (!r) return errRes("not-found", "Отчёт не найден.", 404);
-  if (isInst(p) && r.instructorId === me) return deny("Инструктор не может проверять свой отчёт.");
+  if (isInst(p) && ownsReport(r, p)) return deny("Инструктор не может проверять свой отчёт.");
   if (r.status !== "pending") return errRes("failed-precondition", "Отчёт уже обработан.");
   const approve = !!body.approve;
   const patch = { status: approve ? "approved" : "rejected", comment: String(body.comment || ""), reviewedBy: p.name || "", reviewedAt: Date.now() };
@@ -292,16 +315,38 @@ async function opDeduct(se, db, body) {
   return okRes(true);
 }
 
-/* Список: отчёты для инструктора — только свои (серверный runQuery по instructorId,
-   как требует правило resource.data.instructorId == myUserId) */
+/* Список. Отчёты инструктору (без права approve/edit_reports) — только его собственные.
+   Раньше выборка сужалась ТОЛЬКО фильтром instructorId == id профиля: старые отчёты
+   (автор записан никнеймом/логином) и документы без поля instructorId в неё не попадали,
+   а ошибка правил валила весь запрос. Теперь коллекция читается целиком (правила
+   разрешают read сессии шлюза) и фильтруется здесь по всем полям автора — ownsReport(),
+   с резервной веткой через runQuery для уже опубликованных старых правил. */
 async function opList(se, db, body) {
   const col = String(body.col || "");
   if (!READ_COLS.has(col)) return errRes("invalid-argument", "Коллекция недоступна: " + col);
-  const ownOnly = col === "reports" && !can(se.profile, "approve") && !can(se.profile, "edit_reports");
-  const filters = [];
-  if (ownOnly) filters.push({ field: "instructorId", value: se.userId || "" });
-  for (const w of body.where || []) filters.push({ field: String(w.field || ""), value: w.value ?? "" });
-  let rows = filters.length ? await db.runQuery(col, filters) : await db.listAll(col);
+
+  const p = se.profile;
+  const me = se.userId || "";
+  const ownOnly = col === "reports" && !can(p, "approve") && !can(p, "edit_reports");
+
+  let rows;
+  if (ownOnly) {
+    try {
+      rows = await db.listAll(col); // основная ветка: read разрешён любой сессии шлюза
+    } catch (ex) {
+      if (ex?.code !== "permission-denied") throw ex;
+      // Старые правила (resource.data.instructorId == myUserId): выборка с фильтром
+      rows = me ? await db.runQuery(col, [{ field: "instructorId", value: me }]) : [];
+    }
+    // Точное «своё» — по всем идентификаторам автора (id/логин/ник, старые и новые)
+    rows = rows.filter(r => ownsReport(r, p));
+    const wh = body.where || [];
+    if (wh.length) rows = rows.filter(r => wh.every(w => String(r[String(w.field || "")] ?? "") === String(w.value ?? "")));
+  } else {
+    const filters = [];
+    for (const w of body.where || []) filters.push({ field: String(w.field || ""), value: w.value ?? "" });
+    rows = filters.length ? await db.runQuery(col, filters) : await db.listAll(col);
+  }
   if (body.sort?.field) {
     const { field, desc } = body.sort;
     rows = rows.slice().sort((a, b) => desc ? (b[field] || 0) - (a[field] || 0) : (a[field] || 0) - (b[field] || 0));
@@ -354,7 +399,7 @@ async function opSet(se, db, body) { // создать/перезаписать 
       if (data.instructorId !== me) return deny("Отчёт можно отправить только от своего имени.");
       if (data.status !== "pending") return deny("Новый отчёт должен иметь статус «на рассмотрении».");
     } else {
-      if (isInst(p) && cur?.instructorId === me) return deny("Инструктор не может изменять свой отчёт.");
+      if (isInst(p) && ownsReport(cur, p)) return deny("Инструктор не может изменять свой отчёт.");
       if (can(p, "edit_reports")) { /* ок */ }
       else if (can(p, "approve")) {
         if (cur?.status !== "pending") return deny("Одобрять можно только отчёты «на рассмотрении».");
@@ -404,7 +449,7 @@ async function opUpdate(se, db, body) {
   } else if (col === "history") {
     return deny("Журнал операций изменять нельзя.");
   } else if (col === "reports") {
-    if (isInst(p) && cur.instructorId === me) return deny("Инструктор не может изменять свой отчёт.");
+    if (isInst(p) && ownsReport(cur, p)) return deny("Инструктор не может изменять свой отчёт.");
     if (can(p, "edit_reports")) { /* ок */ }
     else if (can(p, "approve")) {
       if (cur.status !== "pending") return deny("Одобрять можно только отчёты «на рассмотрении».");
@@ -442,8 +487,166 @@ async function opGet(se, db, body) {
   const doc = await db.get(`${col}/${id}`).catch(() => null);
   // Чужие отчёты — только с правом approve/edit_reports (зеркало правила read)
   if (col === "reports" && doc && !can(se.profile, "approve") && !can(se.profile, "edit_reports")
-    && doc.instructorId !== (se.userId || "")) return deny();
+    && !ownsReport(doc, se.profile)) return deny();
   return okRes(doc);
+}
+
+/* ============================================================
+   Заявки в Полицейскую Академию LSPD (публичная форма главной страницы)
+   Коллекция: academy_apps/{ник_в_нижнем_регистре} · лимиты: academy_rl/{хэш}
+
+   Антиспам (проверяется ЗДЕСЬ, на сервере):
+   1. Honeypot: заполненное скрытое поле website_url → тихий отказ.
+   2. Stateless-капча: вопрос + HMAC-подпись (a:b:issuedAt), без хранения
+      состояния на Edge; opAcademyApply сверяет подпись и ответ.
+   3. Rate limit: 1 заявка на IP+браузер (fp) раз в 10 минут; время последней
+      отправки хранится в Firestore (переживает холодный старт Edge).
+   4. Дубликаты: ID документа заявки = нормализованный никнейм, поэтому
+      заявка того же игрока не может существовать в двух экземплярах;
+      пока она «на рассмотрении» — повторная отправка блокируется.
+   ============================================================ */
+const ACAD_STATUS_RU = { pending: "На рассмотрении", approved: "Одобрена", rejected: "Отклонена" };
+const APPLY_RATE_MS = 10 * 60 * 1000;   // 1 заявка раз в 10 минут
+const CAPTCHA_TTL_MS = 15 * 60 * 1000;  // капча действительна 15 минут
+const CAPTCHA_SECRET = String(firebaseConfig.apiKey || "").slice(0, 16) + "|lspd-academy-v1";
+
+const enc8 = s => new TextEncoder().encode(s);
+const hexOf = buf => [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, "0")).join("");
+async function hmacHex(msg) {
+  const key = await crypto.subtle.importKey("raw", enc8(CAPTCHA_SECRET), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  return hexOf(await crypto.subtle.sign("HMAC", key, enc8(msg)));
+}
+
+// Статистическая капча: два числа 1..9 + HMAC-подпись (state не нужен)
+async function opAcademyCaptcha(se, db) {
+  const rnd = () => crypto.getRandomValues(new Uint32Array(1))[0] % 9 + 1;
+  const a = rnd(), b = rnd(), issuedAt = Date.now();
+  return okRes({ a, b, issuedAt, mac: await hmacHex(`${a}:${b}:${issuedAt}`) });
+}
+
+// Проверка ссылки на скриншот: только https + популярные хостинги изображений
+function acadCheckLink(url) {
+  let u;
+  try { u = new URL(String(url ?? "").trim()); } catch { return "Вставьте ссылку вида https://…"; }
+  if (u.protocol !== "https:") return "Ссылка должна начинаться с https:// (загрузите скриншот на Imgur или Yapx).";
+  if (u.href.length > 400) return "Ссылка слишком длинная.";
+  const h = u.hostname.toLowerCase();
+  const hosts = ["imgur.com", "yapx.ru", "ibb.co", "prnt.sc", "prntscr.com"];
+  const ok = hosts.some(host => h === host || h.endsWith("." + host));
+  if (!ok) return "Загрузите скриншот на один из сервисов: imgur.com, yapx.ru или ibb.co.";
+  if (/\s/.test(u.href)) return "Ссылка не должна содержать пробелы.";
+  return "";
+}
+
+/* Отправка заявки в Академию (публичная операция, вход не требуется) */
+async function opAcademyApply(se, db, body, ctx) {
+  const d = body.data || {};
+  const fail = (code, msg) => errRes(code, msg);
+
+  // 1. Honeypot: бот заполнил невидимое поле — молча «принимаем», но ничего не пишем
+  if (String(d.websiteUrl || "").trim()) return okRes({ submitted: false });
+
+  // 2. Капча: сверяем HMAC-подпись вопроса и ответ кандидата
+  const cap = d.captcha || {};
+  if (cap === null || typeof cap !== "object") return fail("captcha-invalid", "Обновите страницу и попробуйте снова.");
+  const a = Number(cap.a), b = Number(cap.b), issuedAt = Number(cap.issuedAt);
+  if (!Number.isFinite(a) || !Number.isFinite(b) || !Number.isFinite(issuedAt))
+    return fail("captcha-invalid", "Обновите страницу и попробуйте снова.");
+  if (Date.now() - issuedAt > CAPTCHA_TTL_MS)
+    return fail("captcha-expired", "Контрольный вопрос устарел. Обновите страницу.");
+  if ((await hmacHex(`${a}:${b}:${issuedAt}`)) !== String(cap.mac || ""))
+    return fail("captcha-invalid", "Контрольный вопрос недействителен. Обновите страницу.");
+  if (Number(cap.answer) !== a + b)
+    return fail("captcha-wrong", "Неверный ответ на контрольный вопрос.");
+
+  // 3. Валидация полей анкеты
+  const nick = String(d.nick || "").trim();
+  if (!/^[A-Za-zА-Яа-яЁё]{2,20}_[A-Za-zА-Яа-яЁё]{2,20}$/.test(nick))
+    return fail("invalid-nick", "Никнейм должен быть формата «Имя_Фамилия».");
+  const nameNorm = nick.toLowerCase();
+  const age = Math.round(Number(d.age) || 0);
+  if (age < 12 || age > 80) return fail("invalid-age", "Укажите возраст (OOC) от 12 до 80.");
+  const level = Math.round(Number(d.level) || 0);
+  if (level < 1 || level > 100) return fail("invalid-level", "Укажите игровой уровень (LVL) от 1 до 100.");
+  for (const [f, label] of [["statShot", "статистики / паспорта"], ["licShot", "лицензий"], ["skillShot", "выписки из тира"]]) {
+    const e = acadCheckLink(d[f]);
+    if (e) return fail("invalid-link", `Скриншот ${label}: ${e}`);
+  }
+  const contact = String(d.contact || "").trim();
+  if (contact.length < 3 || contact.length > 160) return fail("invalid-contact", "Укажите ссылку на VK или Discord для связи.");
+  const about = String(d.about || "").trim();
+  if (about.length < 20) return fail("invalid-about", "Опишите подробнее, почему хотите вступить в LSPD (минимум 20 символов).");
+  if (about.length > 2000) return fail("invalid-about", "Ответ слишком длинный (до 2000 символов).");
+
+  // 4. Rate limit: IP + отпечаток браузера, состояние в Firestore
+  const ip = String(ctx?.ip || "").slice(0, 80);
+  const fp = String(d.fp || "").slice(0, 80);
+  const rlId = (ip || fp) ? (await sha256Hex(`${ip}|${fp}`)).slice(0, 40) : "";
+  if (rlId) {
+    const rl = await db.get(`academy_rl/${rlId}`).catch(() => null);
+    const left = rl?.at ? APPLY_RATE_MS - (Date.now() - Number(rl.at)) : 0;
+    if (left > 0)
+      return fail("rate-limited", `Заявку можно отправить не чаще раза в 10 минут. Повторите через ${Math.ceil(left / 60000)} мин.`);
+  }
+
+  // 5. Дубликат: заявка этого игрока уже «на рассмотрении»?
+  const cur = await db.get(`academy_apps/${nameNorm}`).catch(() => null);
+  if (cur && cur.status === "pending")
+    return fail("duplicate-pending", `Заявка игрока «${nick}» уже находится на рассмотрении. Повторная отправка будет доступна после решения.`);
+
+  // 6. Запись (новая заявка либо замена ранее закрытой)
+  const now = Date.now();
+  const code = (crypto.randomUUID ? crypto.randomUUID().replace(/-/g, "") : String(Math.random()).slice(2) + now)
+    .slice(0, 8).toUpperCase();
+  await db.patch(`academy_apps/${nameNorm}`, {
+    nick, nameNorm, age, level,
+    statShot: String(d.statShot).trim(), licShot: String(d.licShot).trim(), skillShot: String(d.skillShot).trim(),
+    contact, about,
+    status: "pending", comment: "", reviewedBy: "", reviewedAt: 0,
+    createdAt: now, updatedAt: now, ipHash: rlId.slice(0, 16), code,
+  });
+  if (rlId) await db.patch(`academy_rl/${rlId}`, { at: now }).catch(() => { /* лимит — не критично */ });
+  return okRes({ submitted: true, code, nick });
+}
+
+/* Статус заявки по никнейму (публично) */
+async function opAcademyStatus(se, db, body) {
+  const nick = String(body.nick || "").trim();
+  if (!/^[A-Za-zА-Яа-яЁё]{2,20}_[A-Za-zА-Яа-яЁё]{2,20}$/.test(nick))
+    return errRes("invalid-nick", "Введите никнейм в формате «Имя_Фамилия».");
+  const app = await db.get(`academy_apps/${nick.toLowerCase()}`).catch(() => null);
+  if (!app) return errRes("not-found", "Заявка с таким никнеймом не найдена.", 404);
+  return okRes({
+    nick: app.nick, status: app.status, statusRu: ACAD_STATUS_RU[app.status] || app.status,
+    comment: String(app.comment || ""), reviewedBy: String(app.reviewedBy || ""),
+    reviewedAt: Number(app.reviewedAt) || 0, createdAt: Number(app.createdAt) || 0,
+  });
+}
+
+/* ---------- Вкладка «Заявки в Академию» (руководство / разработчик) ---------- */
+async function opAcademyList(se, db) {
+  if (!can(se.profile, "approve")) return deny("Нет доступа к заявкам Академии.");
+  const rows = await db.listAll("academy_apps");
+  rows.sort((a, b) => (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0));
+  return okRes(rows);
+}
+
+async function opAcademyReview(se, db, body) {
+  const p = se.profile;
+  if (!can(p, "approve")) return deny("Нет права рассматривать заявки в Академию.");
+  const approve = !!body.approve;
+  const comment = String(body.comment || "").trim().slice(0, 500);
+  if (!approve && !comment) return errRes("invalid-argument", "Укажите причину отклонения.");
+  const id = String(body.id || "").trim().toLowerCase();
+  if (!/^[a-zа-яё0-9_.-]{3,60}$/.test(id)) return errRes("invalid-argument", "Некорректный идентификатор заявки.");
+  const target = approve ? "approved" : "rejected";
+  const cur = await db.get(`academy_apps/${id}`).catch(() => null);
+  if (!cur) return errRes("not-found", "Заявка не найдена.", 404);
+  if (cur.status === target) return errRes("failed-precondition", "Заявка уже в этом статусе.");
+  await db.patch(`academy_apps/${id}`, {
+    status: target, comment, reviewedBy: p.name || "", reviewedAt: Date.now(), updatedAt: Date.now(),
+  });
+  return okRes(true);
 }
 
 /* ---------- Точка входа ---------- */
@@ -451,8 +654,13 @@ const OPS = {
   login: opLogin, registerDev: opRegisterDev, setupStatus: opSetupStatus,
   list: opList, get: opGet, set: opSet, add: opAdd, update: opUpdate, delete: opDelete,
   review: opReview, deduct: opDeduct,
+  academyCaptcha: opAcademyCaptcha, academyApply: opAcademyApply, academyStatus: opAcademyStatus,
+  academyList: opAcademyList, academyReview: opAcademyReview,
 };
-const PUBLIC_OPS = new Set(["login", "registerDev", "setupStatus"]); // не требуют привязки uids
+const PUBLIC_OPS = new Set([
+  "login", "registerDev", "setupStatus",
+  "academyCaptcha", "academyApply", "academyStatus", // главная страница — без входа
+]); // не требуют привязки uids
 
 const authOut = auth => ({ idToken: auth.idToken, refreshToken: auth.refreshToken, localId: auth.localId });
 
@@ -485,7 +693,11 @@ export default async function handler(request) {
     }
     const fn = OPS[body.op];
     if (!fn) return json(errRes("invalid-argument", "Неизвестная операция: " + body.op));
-    const out = await fn(se, db, body);
+    // IP клиента — для серверного rate limit публичных заявок (Vercel Edge-заголовки)
+    const ip = request.headers.get("x-real-ip")
+      || String(request.headers.get("x-forwarded-for") || "").split(",")[0]
+      || "";
+    const out = await fn(se, db, body, { ip: ip.trim() });
     // Отдаём клиенту актуальные токены (обновлённые в этом запросе)
     return json({ ...out, auth: authOut(auth) });
   } catch (ex) {
