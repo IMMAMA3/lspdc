@@ -10,7 +10,9 @@
 //
 //  RBAC: 7 игровых должностей PTD (student…curator) + developer (99,
 //  full_access). Матрица прав хранится в Firestore: rbac/roles.matrix.
-//  Форма Академии — динамическая: academy_form/current.fields.
+//  Формы заявлений — динамические, две независимые:
+//    academy_form/current  → заявки в Полицейскую Академию (academy_apps)
+//    contract_form/current → заявки на контрактную службу (contract_apps)
 // ============================================================
 export const config = { runtime: "edge" };
 
@@ -23,8 +25,19 @@ const IDP_SIGNUP = "https://identitytoolkit.googleapis.com/v1/accounts:signUp";
 const IDP_TOKEN = "https://securetoken.googleapis.com/v1/token";
 
 const CORS = { "access-control-allow-origin": "*", "access-control-max-age": "86400" };
+/* Никакого кэша: каждое чтение — свежие данные из Firestore (иначе после
+   «Назначить»/«Сохранить» браузер и CDN Vercel отдавали старую версию и
+   изменения «откатывались»). */
+const NO_STORE = {
+  "cache-control": "no-store, no-cache, must-revalidate, max-age=0",
+  "cdn-cache-control": "no-store",
+  "vercel-cdn-cache-control": "no-store",
+  pragma: "no-cache",
+  expires: "0",
+  vary: "Origin",
+};
 const json = (data, status = 200) => new Response(JSON.stringify(data), {
-  status, headers: { ...CORS, "content-type": "application/json; charset=utf-8", "cache-control": "no-store" },
+  status, headers: { ...CORS, ...NO_STORE, "content-type": "application/json; charset=utf-8" },
 });
 const okRes = data => ({ ok: true, data });
 const errRes = (code, message, status = 400) => ({ ok: false, code, message, status });
@@ -136,8 +149,26 @@ function makeDb(auth) {
       if (r.status === 404) return null;
       return docToPlain(await mustJson(r, "Firestore"));
     },
-    async patch(p, fields) {
-      const r = await call(path(p), { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ fields: toFields(fields) }) });
+    /* PATCH = ЧАСТИЧНОЕ обновление (updateMask) — остальные поля документа
+       сохраняются. Раньше PATCH без updateMask полностью заменял документ,
+       из-за чего при смене должности пропадали login/name/salt/passHash,
+       а формы и матрица прав «откатывались» к дефолту. */
+    async patch(p, fields, { merge = true } = {}) {
+      const keys = Object.keys(fields || {});
+      if (!keys.length) return null;
+      const mask = merge ? "&" + keys.map(k => `updateMask.fieldPaths=${encodeURIComponent(k)}`).join("&") : "";
+      const r = await call(path(p, mask), {
+        method: "PATCH", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ fields: toFields(fields) }),
+      });
+      return docToPlain(await mustJson(r, "Firestore"));
+    },
+    /* Полная замена документа (только для создания/явной перезаписи) */
+    async replace(p, fields) {
+      const r = await call(path(p), {
+        method: "PATCH", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ fields: toFields(fields) }),
+      });
       return docToPlain(await mustJson(r, "Firestore"));
     },
     async add(col, fields) {
@@ -197,9 +228,9 @@ const PERM_LABELS = {
   can_view_own_reports:     "Просмотр своих отчётов",
   can_view_all_reports:     "Просмотр всех отчётов отдела",
   can_review_reports:       "Одобрение / отклонение отчётов",
-  can_view_academy_apps:    "Просмотр заявок в Полицейскую Академию",
-  can_review_academy_apps:  "Одобрение / отклонение заявок в Академию",
-  can_edit_academy_form:    "Настройка формы Академии и открытие/закрытие набора",
+  can_view_academy_apps:    "Просмотр заявок (Академия и Контракт)",
+  can_review_academy_apps:  "Одобрение / отклонение заявок (Академия и Контракт)",
+  can_edit_academy_form:    "Настройка форм заявлений и приём (Академия и Контракт)",
   can_view_logs:            "Просмотр живых логов LSPD",
   can_manage_staff:         "Управление составом (назначение/смена должностей ниже своей)",
   can_issue_sanctions:      "Выдача выговоров / санкций внутри отдела",
@@ -228,6 +259,73 @@ const LEGACY_TO_PERM = {
 };
 
 const normLogin = s => String(s ?? "").toLowerCase().replace(/_/g, " ").replace(/\s+/g, " ").trim();
+
+/* ============================================================
+   СТРОГИЕ ПОЛЯ СОТРУДНИКА (единый источник правды)
+     nickname — игровой ник «Имя_Фамилия» (ЛОГИН ОТОБРАЖЕНИЯ, колонка «Сотрудник»)
+     login    — логин для входа (колонка «Логин»)
+     password — только на вход; в БД хранится salt + passHash
+     role     — одна из 7 должностей PTD или developer
+   ============================================================ */
+const NICK_STRICT = /^[A-Za-zА-Яа-яЁё]{2,20}[_ ][A-Za-zА-Яа-яЁё]{2,20}$/;
+const LOGIN_STRICT = /^[A-Za-z0-9._-]{3,32}$/;
+const trimStr = (v, max = 160) => String(v ?? "").trim().slice(0, max);
+const normNick = v => trimStr(v, 41).replace(/\s+/g, "_");
+const normLoginIn = v => trimStr(v, 32).toLowerCase();
+const isNick = v => NICK_STRICT.test(String(v ?? "").trim());
+const isLogin = v => LOGIN_STRICT.test(String(v ?? "").trim());
+const readableName = nick => String(nick || "").replace(/_/g, " ").trim();
+
+/* Публичный вид сотрудника (без salt/passHash) — список, профиль, ответы API */
+function safeUser(u) {
+  if (!u) return null;
+  const pos = positionOf(u);
+  const nick = u.nickname || u.name || u.login || "";
+  return {
+    id: u.id,
+    nickname: nick,
+    name: u.name || readableName(u.nickname) || u.login || "",
+    login: u.login || u.email || "",
+    position: pos,
+    positionLevel: POSITIONS[pos]?.level || 0,
+    positionTitle: POSITIONS[pos]?.title || u.rank || "—",
+    rank: POSITIONS[pos]?.title || u.rank || "—",
+    role: u.role || (pos === "developer" ? "developer" : "instructor"),
+    perms: u.perms && typeof u.perms === "object" ? u.perms : {},
+    positionUpdatedAt: Number(u.positionUpdatedAt) || 0,
+    positionUpdatedBy: String(u.positionUpdatedBy || ""),
+    createdAt: Number(u.createdAt) || 0,
+  };
+}
+
+async function hashPassword(pass) {
+  const salt = crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random();
+  return { salt, passHash: await sha256Hex(`${salt}:${String(pass)}`) };
+}
+
+/* Валидация «сырых» полей сотрудника → { error } | { nick, log } */
+function checkStaffInput({ nickname, login, password, role }) {
+  const nick = normNick(nickname);
+  const log = normLoginIn(login);
+  if (!isNick(nick)) return { error: "Игровой никнейм — формат «Имя_Фамилия» (например Loys_Surolev)." };
+  if (!isLogin(log)) return { error: "Логин: 3–32 символа — латиница, цифры и . _ -" };
+  if (password !== undefined && String(password ?? "").length < 6) return { error: "Пароль минимум 6 символов." };
+  if (role !== undefined && !POSITIONS[String(role)]) return { error: "Выберите должность из списка PTD." };
+  return { nick, log };
+}
+
+const loginKeysOf = u => [u?.login, u?.email, u?.nickname, u?.name]
+  .map(v => String(v || "").toLowerCase()).filter(Boolean);
+
+async function findUserForLogin(db, input) {
+  const users = await db.listAll("users");
+  const raw = String(input || "").trim();
+  const norm = normLogin(raw);
+  let user = users.find(u => loginKeysOf(u).includes(raw.toLowerCase()));
+  if (!user) user = users.find(u => loginKeysOf(u).some(v => normLogin(v) === norm));
+  return user || null;
+}
+
 
 function positionOf(p) {
   if (!p) return "";
@@ -327,6 +425,9 @@ function profileView(u, matrix) {
   const pos = positionOf(safe);
   return {
     ...safe,
+    nickname: safe.nickname || safe.name || safe.login || "",
+    name: safe.name || readableName(safe.nickname) || safe.login || "",
+    login: safe.login || safe.email || "",
     position: pos,
     positionLevel: levelOf(safe),
     positionTitle: titleOf(safe),
@@ -341,9 +442,8 @@ async function opLogin(se, db, body) {
   const login = String(body.login || "").trim();
   const pass = String(body.pass ?? "").trim();
   if (!login || !pass) return errRes("WRONG_CREDS", "Неверный логин или пароль.");
-  const users = await db.listAll("users");
-  let user = users.find(u => String(u.login || "") === login || String(u.email || "") === login);
-  if (!user) user = users.find(u => normLogin(u.login || u.email) === normLogin(login));
+  // Войти можно по логину, email или игровому никнейму
+  const user = await findUserForLogin(db, login);
   if (!user) return errRes("WRONG_CREDS", "Неверный логин или пароль.");
   const s = user.salt || "";
   const h1 = await sha256Hex(`${s}:${pass}`);
@@ -360,32 +460,41 @@ async function opLogin(se, db, body) {
 
 async function opRegisterDev(se, db, body) {
   const users = await db.listAll("users");
-  if (users.length > 0) return errRes("permission-denied", "Инициализация уже выполнена.", 403);
-  const status = await db.get("setup/status").catch(() => null);
-  if (status?.initialized) return errRes("permission-denied", "Инициализация уже выполнена.", 403);
-  const login = String(body.login || "").trim();
+  /* Единственная инициализация: только когда база ПОЛНОСТЬЮ пустая.
+     Ничего существующего не перезаписываем. */
+  if (users.length > 0) return errRes("permission-denied", "Инициализация уже выполнена — база не пуста.", 403);
+  const login = normLoginIn(body.login);
   const pass = String(body.pass ?? "").trim();
-  const name = String(body.name || "").trim();
-  if (!login || pass.length < 6 || !name) return errRes("invalid-argument", "Заполните все поля (пароль мин. 6 символов).");
-  const salt = crypto.randomUUID ? crypto.randomUUID() : String(Date.now());
+  const v = checkStaffInput({ nickname: body.nickname || body.name, login, password: pass, role: "developer" });
+  if (v.error) return errRes("invalid-argument", v.error);
+  const { salt, passHash } = await hashPassword(pass);
   const perms = { approve: true, edit_reports: true, create_instructors: true, build_forms: true, set_payouts: true, manage_balance: true };
   // ID аккаунта = localId анонимной сессии (правило саморегистрации)
   const created = await db.patch(`users/${db.localId}`, {
-    login, salt, passHash: await sha256Hex(`${salt}:${pass}`), name, email: login,
+    nickname: v.nick, name: readableName(v.nick), login: v.log, email: v.log,
+    salt, passHash,
     role: "developer", position: "developer", rank: POSITIONS.developer.title, perms,
+    createdAt: Date.now(),
   });
   await db.bind(created.id);
-  await db.patch("setup/status", { initialized: true, developer: created.id });
-  // Матрица прав по умолчанию — создаём сразу (вкладка «Права должностей»)
-  await db.get("rbac/roles")
-    .then(d => d ? null : db.patch("rbac/roles", { matrix: defaultMatrix(), updatedAt: Date.now(), updatedBy: name }))
-    .catch(() => { });
-  return okRes(profileView(created, null));
+  await db.patch("setup/status", { initialized: true, developer: created.id, initializedAt: Date.now() });
+  // Матрица прав по умолчанию — создаём ТОЛЬКО если её ещё нет
+  const rbac = await db.get("rbac/roles").catch(() => null);
+  if (!rbac?.matrix) {
+    await db.patch("rbac/roles", { matrix: defaultMatrix(), updatedAt: Date.now(), updatedBy: readableName(v.nick) });
+  }
+  return okRes(profileView(created, await loadMatrix(db)));
 }
 
 const opSetupStatus = async (se, db) => {
-  const users = await db.listAll("users");
-  return okRes({ done: users.length > 0 });
+  const users = await db.listAll("users").catch(() => []);
+  const marker = await db.get("setup/status").catch(() => null);
+  return okRes({
+    done: users.length > 0,
+    // bootstrap разрешён только если сотрудников нет вообще (дефолты не перетирают данные)
+    canBootstrap: users.length === 0,
+    initialized: !!marker?.initialized,
+  });
 };
 
 /* Одобрение/отклонение отчёта + выплата */
@@ -458,10 +567,115 @@ async function opList(se, db, body) {
     rows = rows.slice().sort((a, b) => desc ? (b[field] || 0) - (a[field] || 0) : (a[field] || 0) - (b[field] || 0));
   }
   if (body.limit) rows = rows.slice(0, +body.limit || rows.length);
+  // Сотрудники уходят клиенту БЕЗ соли/хэша пароля (утечка исключена)
+  if (col === "users") rows = rows.map(u => safeUser(u));
   return okRes(rows);
 }
 
 /* ---------- CRUD с проверкой прав ---------- */
+/* Создание сотрудника со СТРОГИМИ полями: nickname, login, password, role.
+   Права: Developer или руководство с can_manage_staff (только ниже своей должности). */
+async function opStaffCreate(se, db, body) {
+  const p = se.profile;
+  const role = String(body.role || body.position || "student");
+  const v = checkStaffInput({
+    nickname: body.nickname || body.name,
+    login: body.login || body.email,
+    password: body.password ?? body.pass,
+    role,
+  });
+  if (v.error) return errRes("invalid-argument", v.error);
+  if (!(isDev(p) || canPerm(p, "can_manage_staff", se.matrix)))
+    return deny("Создавать аккаунты может руководство с правом «Управление составом» или Developer.");
+  if (role === "developer" && !isDev(p)) return deny("Создать разработчика может только разработчик.");
+  if (!isDev(p) && POSITIONS[role].level >= levelOf(p))
+    return deny("Создавать можно только сотрудников ниже своей должности.");
+
+  const users = await db.listAll("users");
+  if (users.some(u => normLoginIn(u.login || u.email) === v.log))
+    return errRes("already-exists", "Такой логин уже занят.");
+  if (users.some(u => normNick(u.nickname || u.name).toLowerCase() === v.nick.toLowerCase()))
+    return errRes("already-exists", "Такой игровой никнейм уже занят.");
+
+  const { salt, passHash } = await hashPassword(body.password ?? body.pass);
+  const id = crypto.randomUUID ? crypto.randomUUID() : "u_" + Date.now().toString(36);
+  const rec = {
+    nickname: v.nick,
+    name: readableName(v.nick),
+    login: v.log,
+    email: v.log,
+    salt,
+    passHash,
+    position: role,
+    rank: POSITIONS[role].title,
+    role: role === "developer" ? "developer" : (POSITIONS[role].level >= 5 ? "chief" : "instructor"),
+    perms: isDev(p) && body.perms && typeof body.perms === "object"
+      ? Object.fromEntries(LEGACY_PERM_KEYS.filter(k => body.perms[k] === true).map(k => [k, true]))
+      : {},
+    createdAt: Date.now(),
+    createdBy: p.nickname || p.name || "",
+  };
+  const created = await db.patch(`users/${id}`, rec); // merge-PATCH по новому id = создание
+  return okRes({ user: safeUser(created || { id, ...rec }) });
+}
+
+/* Изменение сотрудника: ник / логин / пароль / должность. Всё через merge-PATCH,
+   поэтому остальные поля документа не теряются (баг «пропали ники и логины»). */
+async function opStaffUpdate(se, db, body) {
+  const p = se.profile;
+  const id = String(body.id || "");
+  if (!id) return errRes("invalid-argument", "Не указан сотрудник.");
+  const target = await db.get(`users/${id}`).catch(() => null);
+  if (!target) return errRes("not-found", "Сотрудник не найден.", 404);
+
+  const dev = isDev(p);
+  const mayManage = dev || (canPerm(p, "can_manage_staff", se.matrix) && levelOf(target) < levelOf(p));
+  if (!mayManage) return deny("Недостаточно прав для изменения этого сотрудника.");
+  if (positionOf(target) === "developer" && !dev) return deny("Нельзя изменить аккаунт разработчика.");
+
+  const patch = {};
+  const users = (body.nickname !== undefined || body.login !== undefined) ? await db.listAll("users") : [];
+
+  if (body.nickname !== undefined) {
+    const nick = normNick(body.nickname);
+    if (!isNick(nick)) return errRes("invalid-argument", "Игровой никнейм — формат «Имя_Фамилия».");
+    if (users.some(u => u.id !== id && normNick(u.nickname || u.name).toLowerCase() === nick.toLowerCase()))
+      return errRes("already-exists", "Такой игровой никнейм уже занят.");
+    patch.nickname = nick;
+    patch.name = readableName(nick);
+  }
+  if (body.login !== undefined) {
+    const log = normLoginIn(body.login);
+    if (!isLogin(log)) return errRes("invalid-argument", "Логин: 3–32 символа (латиница, цифры, . _ -).");
+    if (users.some(u => u.id !== id && normLoginIn(u.login || u.email) === log))
+      return errRes("already-exists", "Такой логин уже занят.");
+    patch.login = log;
+    patch.email = log;
+  }
+  if (body.password) {
+    if (String(body.password).length < 6) return errRes("invalid-argument", "Пароль минимум 6 символов.");
+    const { salt, passHash } = await hashPassword(body.password);
+    patch.salt = salt;
+    patch.passHash = passHash;
+  }
+  if (body.role !== undefined || body.position !== undefined) {
+    const role = String(body.role || body.position);
+    if (!POSITIONS[role]) return errRes("invalid-argument", "Неизвестная должность.");
+    if (role === "developer" && !dev) return deny("Назначить разработчика может только разработчик.");
+    if (!dev && POSITIONS[role].level >= levelOf(p)) return deny("Нельзя назначить должность не ниже своей.");
+    patch.position = role;
+    patch.rank = POSITIONS[role].title;
+    patch.role = role === "developer" ? "developer" : (POSITIONS[role].level >= 5 ? "chief" : "instructor");
+    patch.positionUpdatedAt = Date.now();
+    patch.positionUpdatedBy = p.nickname || p.name || "";
+  }
+  if (!Object.keys(patch).length) return errRes("invalid-argument", "Нет изменений для сохранения.");
+
+  await db.patch(`users/${id}`, patch);
+  const fresh = await db.get(`users/${id}`).catch(() => null);
+  return okRes({ user: safeUser(fresh || { ...target, ...patch }) });
+}
+
 async function opSet(se, db, body) { // создать/перезаписать документ (merge — объединение)
   const col = String(body.col || ""), id = String(body.id || ""), data = body.data || {};
   if (!WRITE_COLS.has(col)) return errRes("invalid-argument", "Коллекция недоступна: " + col);
@@ -470,37 +684,23 @@ async function opSet(se, db, body) { // создать/перезаписать 
   const p = se.profile, me = se.userId || "";
 
   if (col === "users") {
-    if (isCreate) {
-      const pos0 = String(data.position || "student");
-      const pos = POSITIONS[pos0] ? pos0 : "student";
-      const canCreate = isDev(p) || legacyPerm(p, "create_instructors") || canPerm(p, "can_manage_staff", se.matrix);
-      if (!canCreate) return deny("Создавать аккаунты может только руководство или разработчик.");
-      if (pos === "developer" || data.role === "developer") {
-        if (!isDev(p)) return deny("Создать разработчика может только разработчик.");
-      } else if (!isDev(p) && POSITIONS[pos].level >= levelOf(p)) {
-        return deny("Можно создавать сотрудников только ниже своей должности.");
-      }
-      const users = await db.listAll("users");
-      if (users.some(u => normLogin(u.login || u.email) === normLogin(data.login || data.email))) {
-        return errRes("already-exists", "Такой логин уже занят.");
-      }
-      // Пароль присылается по HTTPS — сервер сам солит и хэширует
-      const pass = String(data.pass ?? "");
-      if (pass.length < 6) return errRes("invalid-argument", "Пароль минимум 6 символов.");
-      const salt = crypto.randomUUID ? crypto.randomUUID() : String(Date.now());
-      data.salt = salt;
-      data.passHash = await sha256Hex(`${salt}:${pass}`);
-      delete data.pass;
-      // Должность — единственный источник прав; персональные доступы выдаёт только разработчик
-      data.position = pos;
-      data.rank = POSITIONS[pos].title;
-      data.role = pos === "developer" ? "developer" : (POSITIONS[pos].level >= 5 ? "chief" : "instructor");
-      data.perms = isDev(p) && data.perms && typeof data.perms === "object"
-        ? Object.fromEntries(LEGACY_PERM_KEYS.filter(k => data.perms[k] === true).map(k => [k, true]))
-        : {};
-    } else {
-      if (!isDev(p)) return deny("Изменять аккаунты может только разработчик.");
-    }
+    // Любая запись сотрудника идёт через строгие операции (единые поля)
+    if (isCreate)
+      return opStaffCreate(se, db, {
+        ...data,
+        nickname: data.nickname || data.name,
+        login: data.login || data.email,
+        password: data.password ?? data.pass,
+        role: data.position || data.role,
+      });
+    if (!isDev(p)) return deny("Изменять аккаунты может только разработчик.");
+    return opStaffUpdate(se, db, {
+      id,
+      nickname: data.nickname,
+      login: data.login,
+      password: data.password,
+      role: data.position || data.role,
+    });
   } else if (col === "form") {
     if (!legacyPerm(p, "build_forms")) return deny("Нет доступа к конструктору форм.");
   } else if (col === "payouts") {
@@ -617,14 +817,14 @@ async function opGet(se, db, body) {
 }
 
 /* ============================================================
-   Публичная форма «Заявление в Полицейскую Академию LSPD»
-   Форма: academy_form/current
-     { title, description, open, fields: [{id,label,placeholder,type,required,options,system}] }
-   Заявки: academy_apps/{ник_в_нижнем_регистре} + answers + formSnapshot
-   Лимиты: academy_rl/{хэш IP+браузер}
+   Публичные заявления: ДВА независимых направления
+     1) Полицейская Академия  — форма academy_form/current  → заявки academy_apps/{ник}
+     2) Контрактная служба    — форма contract_form/current → заявки contract_apps/{ник}
+   Каждое направление имеет свой список полей, свой статус приёма (open) и
+   свой ярлык; общие правила: honeypot, капча, rate limit, блокировка дублей.
    ============================================================ */
-const ACAD_STATUS_RU = { pending: "На рассмотрении", approved: "Одобрена", rejected: "Отклонена" };
-const APPLY_RATE_MS = 10 * 60 * 1000;   // 1 заявка раз в 10 минут
+const ACAD_STATUS_RU = { pending: "На рассмотрении", approved: "Одобрено", rejected: "Отклонено" };
+const APPLY_RATE_MS = 10 * 60 * 1000;   // 1 заявка раз в 10 минут (на направление)
 const CAPTCHA_TTL_MS = 15 * 60 * 1000;  // капча действительна 15 минут
 const CAPTCHA_SECRET = String(firebaseConfig.apiKey || "").slice(0, 16) + "|lspd-academy-v1";
 const NICK_RE = /^[A-Za-zА-Яа-яЁё]{2,20}_[A-Za-zА-Яа-яЁё]{2,20}$/;
@@ -633,21 +833,62 @@ const newFieldId = () => "f_" + (crypto.randomUUID
   ? crypto.randomUUID().replace(/-/g, "").slice(0, 10)
   : String(Date.now()).slice(-10));
 
-/* Ровно 5 обязательных полей по регламенту LSPD (по умолчанию) */
-function defaultAcademyForm() {
-  return {
-    title: "Заявление в Полицейскую Академию LSPD",
-    description: "Заполните форму — руководство PTD рассмотрит заявку. Скриншоты загрузите на Imgur (imgur.com) или Yapx (yapx.ru) и вставьте прямые ссылки.",
-    open: true,
-    fields: [
-      { id: "nick", system: "nick", type: "text", label: "Ваш игровой никнейм", placeholder: "John_Carter", required: true, options: [] },
-      { id: "level", system: "level", type: "number", label: "Ваш игровой уровень", placeholder: "12", required: true, options: [] },
-      { id: "passport", type: "screenshot", label: "Скриншот паспорта", placeholder: "https://imgur.com/…  (/pass + /time)", required: true, options: [] },
-      { id: "licenses", type: "screenshot", label: "Скриншот лицензий", placeholder: "https://imgur.com/…  (/licenses + /time)", required: true, options: [] },
-      { id: "skills", type: "screenshot", label: "Скриншот навыков владения оружием", placeholder: "https://imgur.com/…  (/myskill + /time)", required: true, options: [] },
+/* Общие поля обоих направлений (никнейм и уровень — системные: по никнейму
+   работают проверка статуса и блокировка дублей, по уровню — фильтры в /ptd) */
+const F_NICK = { id: "nick", system: "nick", type: "text", label: "Ваш игровой никнейм", placeholder: "John_Carter", required: true, options: [] };
+const F_LEVEL = { id: "level", system: "level", type: "number", label: "Ваш игровой уровень", placeholder: "12", required: true, options: [] };
+const F_PASS = { id: "passport", type: "screenshot", label: "Скриншот паспорта", placeholder: "https://imgur.com/…  (/pass + /time)", required: true, options: [] };
+const F_LIC = { id: "licenses", type: "screenshot", label: "Скриншот лицензий", placeholder: "https://imgur.com/…  (/licenses + /time)", required: true, options: [] };
+const F_SKILL = { id: "skills", type: "screenshot", label: "Скриншот навыков владения оружием", placeholder: "https://imgur.com/…  (/myskill + /time)", required: true, options: [] };
+
+/* Реестр направлений приёма. Порядок ключей = порядок блоков на главной. */
+const APP_KINDS = {
+  academy: {
+    key: "academy",
+    label: "Академия",
+    fullLabel: "Полицейская Академия",
+    badge: "🎓",
+    formDoc: "academy_form/current",
+    appCol: "academy_apps",
+    defaultOpen: true,   // по ТЗ: Академия открыта по умолчанию
+    defaultTitle: "Заявление в Полицейскую Академию LSPD",
+    defaultDescription: "Заполните форму — руководство PTD рассмотрит заявку. Скриншоты загрузите на Imgur (imgur.com) или Yapx (yapx.ru) и вставьте прямые ссылки.",
+    defaultFields: () => [F_NICK, F_LEVEL, F_PASS, F_LIC, F_SKILL],
+  },
+  contract: {
+    key: "contract",
+    label: "Контракт",
+    fullLabel: "Контрактная служба",
+    badge: "📄",
+    formDoc: "contract_form/current",
+    appCol: "contract_apps",
+    defaultOpen: false,  // по ТЗ: контрактная служба закрыта по умолчанию
+    defaultTitle: "Заявление на контрактную службу LSPD",
+    defaultDescription: "Контрактная служба — приём опытных игроков по контракту. Приложите скриншоты паспорта, лицензий и выписки из тира (/myskill), а также ссылку для связи.",
+    defaultFields: () => [
+      F_NICK, F_LEVEL, F_PASS, F_LIC, F_SKILL,
+      { id: "contact", type: "text", label: "Ссылка на VK / Discord", placeholder: "https://vk.com/… или Nick#0000", required: true, options: [] },
     ],
+  },
+};
+const KIND_KEYS = Object.keys(APP_KINDS);
+const DEFAULT_KIND = "academy";
+const kindOf = k => (APP_KINDS[String(k ?? "").trim()] || null);
+const otherKindOf = key => (key === "academy" ? APP_KINDS.contract : APP_KINDS.academy);
+
+/* Форма по умолчанию (регламент LSPD) для указанного направления */
+function defaultFormOf(kind) {
+  const def = APP_KINDS[kind] || APP_KINDS[DEFAULT_KIND];
+  return {
+    kind: def.key,
+    kindLabel: def.label,
+    title: def.defaultTitle,
+    description: def.defaultDescription,
+    open: def.defaultOpen,
+    fields: def.defaultFields(),
   };
 }
+
 
 function normalizeField(f) {
   const type = FORM_TYPES.includes(f?.type) ? f.type : "text";
@@ -666,22 +907,45 @@ function normalizeField(f) {
   return field;
 }
 
-/* Актуальная форма: документ из БД, а при его отсутствии — регламент по умолчанию */
-async function loadForm(db) {
-  const doc = await db.get("academy_form/current").catch(() => null);
-  if (!doc) return defaultAcademyForm();
+/* Актуальная форма направления: документ из БД, а при его отсутствии — регламент.
+   Формы независимы: правка полей Академии не меняет поля Контракта. */
+async function loadForm(db, kind = DEFAULT_KIND) {
+  const def = APP_KINDS[kind] || APP_KINDS[DEFAULT_KIND];
+  const fallback = defaultFormOf(def.key);
+  const doc = await db.get(def.formDoc).catch(() => null);
+  if (!doc) return fallback;
   const fields = (Array.isArray(doc.fields) ? doc.fields : []).map(normalizeField).filter(f => f.label);
-  if (!fields.length) return defaultAcademyForm();
+  if (!fields.length) return fallback;
   if (!fields.some(f => f.system === "nick")) {
-    fields.unshift(defaultAcademyForm().fields.find(f => f.system === "nick"));
+    fields.unshift({ ...F_NICK });
   }
   return {
-    title: String(doc.title || defaultAcademyForm().title),
+    kind: def.key,
+    kindLabel: def.label,
+    title: String(doc.title || fallback.title),
     description: String(doc.description || ""),
-    open: doc.open !== false,
+    open: typeof doc.open === "boolean" ? doc.open : def.defaultOpen,
     fields,
   };
 }
+
+/* Публичный вид формы (без служебных полей документа) */
+const formView = (saved, def) => ({
+  kind: def.key,
+  kindLabel: def.label,
+  title: saved.title,
+  description: saved.description,
+  open: saved.open,
+  fields: saved.fields,
+});
+
+/* Обе формы сразу — главная страница рисует два независимых раздела */
+async function loadForms(db) {
+  const forms = {};
+  for (const key of KIND_KEYS) forms[key] = await loadForm(db, key);
+  return forms;
+}
+
 
 /* ---------- Антиспам: stateless-капча (HMAC, без хранения состояния) ---------- */
 const enc8 = s => new TextEncoder().encode(s);
@@ -757,15 +1021,22 @@ function validateAcademyAnswers(form, answersIn) {
   return { error: "", values, nick };
 }
 
-/* Публичное чтение формы (главная страница) */
-async function opAcademyFormGet(se, db) {
-  return okRes({ form: await loadForm(db) });
+/* Публичное чтение форм (главная страница). Без kind — обе формы сразу. */
+async function opAcademyFormGet(se, db, body) {
+  const only = kindOf(body?.kind);
+  if (only) {
+    const form = await loadForm(db, only.key);
+    return okRes({ form, forms: { [only.key]: form } });
+  }
+  const forms = await loadForms(db);
+  return okRes({ forms, form: forms[DEFAULT_KIND] }); // form — обратная совместимость
 }
 
-/* Сохранение формы (конструктор в /ptd) — право can_edit_academy_form */
+/* Сохранение формы направления (конструктор в /ptd) — право can_edit_academy_form */
 async function opAcademyFormSave(se, db, body) {
   if (!canPerm(se.profile, "can_edit_academy_form", se.matrix))
-    return deny("Нет права настраивать форму Академии.");
+    return deny("Нет права настраивать формы заявлений.");
+  const def = kindOf(body?.kind) || APP_KINDS[DEFAULT_KIND];
   const raw = body.form && typeof body.form === "object" ? body.form : {};
   const fieldsIn = Array.isArray(raw.fields) ? raw.fields : [];
   if (!fieldsIn.length) return errRes("invalid-argument", "Добавьте хотя бы одно поле.");
@@ -786,29 +1057,58 @@ async function opAcademyFormSave(se, db, body) {
     return errRes("invalid-argument", "В форме обязано остаться системное поле игрового никнейма (по нему проверяется статус заявки).");
   nickField.type = "text";
   nickField.required = true;
+  const prev = await db.get(def.formDoc).catch(() => null);
   const saved = {
-    title: String(raw.title || "").trim().slice(0, 160) || defaultAcademyForm().title,
+    kind: def.key,
+    title: String(raw.title || "").trim().slice(0, 160) || String(prev?.title || "").slice(0, 160) || def.defaultTitle,
     description: String(raw.description || "").trim().slice(0, 500),
-    open: raw.open !== false,
+    // Статус приёма меняется отдельными переключателями (opAcademyOpenSet) —
+    // сохранение формы его не сбрасывает
+    open: typeof raw.open === "boolean"
+      ? raw.open
+      : (typeof prev?.open === "boolean" ? prev.open : def.defaultOpen),
     fields,
     updatedAt: Date.now(),
     updatedBy: se.profile.name || "",
   };
-  await db.patch("academy_form/current", saved);
-  return okRes({ form: { title: saved.title, description: saved.description, open: saved.open, fields: saved.fields } });
+  await db.patch(def.formDoc, saved);
+  return okRes({ form: formView(saved, def) });
 }
 
-/* Отправка заявки (публично): honeypot → набор открыт → капча → ответы → лимит → дубли */
+/* Открытие/закрытие приёма по направлению (два независимых переключателя в /ptd) */
+async function opAcademyOpenSet(se, db, body) {
+  if (!canPerm(se.profile, "can_edit_academy_form", se.matrix))
+    return deny("Нет права открывать или закрывать приём заявлений.");
+  const def = kindOf(body?.kind);
+  if (!def) return errRes("invalid-argument", "Неизвестное направление приёма.");
+  const open = body.open === true;
+  const prev = await db.get(def.formDoc).catch(() => null);
+  const base = prev ? (({ id, ...rest }) => rest)(prev) : (() => {
+    const f = defaultFormOf(def.key);
+    return { kind: def.key, title: f.title, description: f.description, fields: f.fields };
+  })();
+  await db.patch(def.formDoc, {
+    ...base,
+    open,
+    updatedAt: Date.now(),
+    updatedBy: se.profile.name || "",
+  });
+  return okRes({ kind: def.key, open });
+}
+
+/* Отправка заявки (публично): honeypot → приём открыт → капча → ответы → лимит → дубли */
 async function opAcademyApply(se, db, body, ctx) {
   const d = body.data || {};
   const fail = (code, msg) => errRes(code, msg);
+  const def = kindOf(d.kind) || APP_KINDS[DEFAULT_KIND];
 
   // 1. Honeypot: бот заполнил невидимое поле — молча «принимаем», но ничего не пишем
   if (String(d.websiteUrl || "").trim()) return okRes({ submitted: false });
 
-  // 2. Набор открыт?
-  const form = await loadForm(db);
-  if (!form.open) return fail("recruitment-closed", "Набор в Полицейскую Академию временно приостановлен. Следите за объявлениями.");
+  // 2. Приём по этому направлению открыт?
+  const form = await loadForm(db, def.key);
+  if (!form.open)
+    return fail("recruitment-closed", `Приём заявлений «${def.fullLabel}» временно закрыт. Следите за объявлениями.`);
 
   // 3. Капча: сверяем HMAC-подпись вопроса и ответ кандидата
   const cap = d.captcha || {};
@@ -823,27 +1123,32 @@ async function opAcademyApply(se, db, body, ctx) {
   if (Number(cap.answer) !== a + b)
     return fail("captcha-wrong", "Неверный ответ на контрольный вопрос.");
 
-  // 4. Ответы по АКТУАЛЬНОЙ форме (состав полей задаёт руководство в /ptd)
+  // 4. Ответы по АКТУАЛЬНОЙ форме этого направления (состав полей задаёт руководство)
   const chk = validateAcademyAnswers(form, d.answers);
   if (chk.error) return fail("invalid-answers", chk.error);
   const nick = chk.nick;
   const nameNorm = nick.toLowerCase();
 
-  // 5. Rate limit: IP + отпечаток браузера, состояние в Firestore
+  // 5. Rate limit: IP + отпечаток браузера, отдельно для каждого направления
   const ip = String(ctx?.ip || "").slice(0, 80);
   const fp = String(d.fp || "").slice(0, 80);
-  const rlId = (ip || fp) ? (await sha256Hex(`${ip}|${fp}`)).slice(0, 40) : "";
-  if (rlId) {
-    const rl = await db.get(`academy_rl/${rlId}`).catch(() => null);
+  const fpHash = (ip || fp) ? (await sha256Hex(`${def.key}|${ip}|${fp}`)).slice(0, 40) : "";
+  const rlDoc = fpHash ? `academy_rl/${def.key}_${fpHash}` : "";
+  if (rlDoc) {
+    const rl = await db.get(rlDoc).catch(() => null);
     const left = rl?.at ? APPLY_RATE_MS - (Date.now() - Number(rl.at)) : 0;
     if (left > 0)
       return fail("rate-limited", `Заявку можно отправить не чаще раза в 10 минут. Повторите через ${Math.ceil(left / 60000)} мин.`);
   }
 
-  // 6. Дубликат: заявка этого игрока уже «на рассмотрении»?
-  const cur = await db.get(`academy_apps/${nameNorm}`).catch(() => null);
+  // 6. Дубликаты: «на рассмотрении» по этому направлению или по второму
+  const cur = await db.get(`${def.appCol}/${nameNorm}`).catch(() => null);
   if (cur && cur.status === "pending")
-    return fail("duplicate-pending", `Заявка игрока «${nick}» уже находится на рассмотрении. Повторная отправка будет доступна после решения.`);
+    return fail("duplicate-pending", `Заявка игрока «${nick}» на «${def.fullLabel}» уже находится на рассмотрении. Повторная отправка будет доступна после решения.`);
+  const otherDef = otherKindOf(def.key);
+  const otherCur = await db.get(`${otherDef.appCol}/${nameNorm}`).catch(() => null);
+  if (otherCur && otherCur.status === "pending")
+    return fail("duplicate-pending", `У игрока «${nick}» уже есть заявка на «${otherDef.fullLabel}» на рассмотрении — дождитесь решения руководства.`);
 
   // 7. Запись: ответы + снимок формы (анкета останется читаемой после правок формы)
   const levelField = form.fields.find(f => f.system === "level" || f.id === "level");
@@ -851,54 +1156,82 @@ async function opAcademyApply(se, db, body, ctx) {
   const now = Date.now();
   const code = (crypto.randomUUID ? crypto.randomUUID().replace(/-/g, "") : String(Math.random()).slice(2) + now)
     .slice(0, 8).toUpperCase();
-  await db.patch(`academy_apps/${nameNorm}`, {
+  await db.patch(`${def.appCol}/${nameNorm}`, {
     nick, nameNorm, level,
+    kind: def.key, kindLabel: def.label,
     answers: chk.values,
     formSnapshot: form.fields,
     status: "pending", comment: "", reviewedBy: "", reviewedAt: 0,
-    createdAt: now, updatedAt: now, ipHash: rlId.slice(0, 16), code,
+    createdAt: now, updatedAt: now, ipHash: fpHash.slice(0, 16), code,
   });
-  if (rlId) await db.patch(`academy_rl/${rlId}`, { at: now }).catch(() => { /* лимит — не критично */ });
-  return okRes({ submitted: true, code, nick });
+  if (rlDoc) await db.patch(rlDoc, { at: now, kind: def.key }).catch(() => { /* лимит — не критично */ });
+  return okRes({ submitted: true, code, nick, kind: def.key, kindLabel: def.label });
 }
 
-/* Статус заявки по никнейму (публично) */
+/* Статус заявки по никнейму (публично): ищем сразу в обоих направлениях —
+   кандидат видит, куда подана заявка (Академия или Контракт), статус и комментарий */
 async function opAcademyStatus(se, db, body) {
   const nick = String(body.nick || "").trim();
   if (!NICK_RE.test(nick)) return errRes("invalid-nick", "Введите никнейм в формате «Имя_Фамилия».");
-  const app = await db.get(`academy_apps/${nick.toLowerCase()}`).catch(() => null);
-  if (!app) return errRes("not-found", "Заявка с таким никнеймом не найдена.", 404);
-  return okRes({
-    nick: app.nick, status: app.status, statusRu: ACAD_STATUS_RU[app.status] || app.status,
-    comment: String(app.comment || ""), reviewedBy: String(app.reviewedBy || ""),
-    reviewedAt: Number(app.reviewedAt) || 0, createdAt: Number(app.createdAt) || 0,
-  });
+  const key = nick.toLowerCase();
+  const apps = [];
+  for (const def of Object.values(APP_KINDS)) {
+    const app = await db.get(`${def.appCol}/${key}`).catch(() => null);
+    if (!app) continue;
+    apps.push({
+      kind: def.key,
+      kindRu: def.label,
+      kindFullRu: def.fullLabel,
+      nick: app.nick,
+      status: app.status,
+      statusRu: ACAD_STATUS_RU[app.status] || app.status,
+      comment: String(app.comment || ""),
+      reviewedBy: String(app.reviewedBy || ""),
+      reviewedAt: Number(app.reviewedAt) || 0,
+      createdAt: Number(app.createdAt) || 0,
+      level: Number(app.level) || 0,
+      code: String(app.code || ""),
+    });
+  }
+  if (!apps.length) return errRes("not-found", "Заявка с таким никнеймом не найдена.", 404);
+  apps.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+  // Плоские поля первой (самой свежей) заявки — для обратной совместимости
+  return okRes({ nick, apps, ...apps[0] });
 }
 
-/* Вкладка «Заявки в Академию» — право can_view_academy_apps */
-async function opAcademyList(se, db) {
+/* Вкладка «Заявки» — право can_view_academy_apps; отдаём заявки обоих направлений
+   с ярлыком типа (kind/kindRu), фильтрация «Все / Академия / Контракт» — на клиенте */
+async function opAcademyList(se, db, body) {
   if (!canPerm(se.profile, "can_view_academy_apps", se.matrix))
-    return deny("Нет доступа к заявкам Академии.");
-  const rows = await db.listAll("academy_apps");
+    return deny("Нет доступа к заявкам.");
+  const only = kindOf(body?.kind);
+  const defs = only ? [only] : Object.values(APP_KINDS);
+  const rows = [];
+  for (const def of defs) {
+    const list = await db.listAll(def.appCol).catch(() => []);
+    for (const r of list) rows.push({ ...r, kind: def.key, kindRu: def.label });
+  }
   rows.sort((a, b) => (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0));
   return okRes(rows);
 }
 
-/* Решение по заявке — право can_review_academy_apps */
+/* Решение по заявке — право can_review_academy_apps (kind указывает коллекцию) */
 async function opAcademyReview(se, db, body) {
   const p = se.profile;
   if (!canPerm(p, "can_review_academy_apps", se.matrix))
-    return deny("Нет права рассматривать заявки в Академию.");
+    return deny("Нет права рассматривать заявки.");
+  const def = kindOf(body?.kind) || APP_KINDS[DEFAULT_KIND];
   const approve = !!body.approve;
   const comment = String(body.comment || "").trim().slice(0, 500);
   if (!approve && !comment) return errRes("invalid-argument", "Укажите причину отклонения.");
   const id = String(body.id || "").trim().toLowerCase();
   if (!/^[a-zа-яё0-9_.-]{3,60}$/.test(id)) return errRes("invalid-argument", "Некорректный идентификатор заявки.");
   const target = approve ? "approved" : "rejected";
-  const cur = await db.get(`academy_apps/${id}`).catch(() => null);
+  const path = `${def.appCol}/${id}`;
+  const cur = await db.get(path).catch(() => null);
   if (!cur) return errRes("not-found", "Заявка не найдена.", 404);
   if (cur.status === target) return errRes("failed-precondition", "Заявка уже в этом статусе.");
-  await db.patch(`academy_apps/${id}`, {
+  await db.patch(path, {
     status: target, comment, reviewedBy: p.name || "", reviewedAt: Date.now(), updatedAt: Date.now(),
   });
   return okRes(true);
@@ -926,30 +1259,14 @@ async function opRbacSave(se, db, body) {
 
 /* Назначение/смена должности: только ниже своей по уровню (Developer — любому) */
 async function opAssignPosition(se, db, body) {
-  const p = se.profile, me = se.userId || "";
-  if (!canPerm(p, "can_manage_staff", se.matrix)) return deny("Нет права управлять составом.");
   const id = String(body.id || "");
-  const pos = String(body.position || "");
+  const pos = String(body.role || body.position || "");
   if (!POSITIONS[pos]) return errRes("invalid-argument", "Неизвестная должность.");
   if (!id) return errRes("invalid-argument", "Не указан сотрудник.");
-  if (id === me) return deny("Нельзя изменить собственную должность.");
-  const target = await db.get(`users/${id}`).catch(() => null);
-  if (!target) return errRes("not-found", "Сотрудник не найден.", 404);
-  const dev = isDev(p);
-  if (positionOf(target) === "developer" && !dev) return deny("Нельзя изменить должность разработчика.");
-  if (pos === "developer" && !dev) return deny("Назначить разработчика может только разработчик.");
-  if (!dev) {
-    if (levelOf(target) >= levelOf(p)) return deny("Управлять можно только сотрудниками ниже своей должности.");
-    if (POSITIONS[pos].level >= levelOf(p)) return deny("Нельзя назначить должность не ниже своей.");
-  }
-  await db.patch(`users/${id}`, {
-    position: pos,
-    rank: POSITIONS[pos].title,
-    role: pos === "developer" ? "developer" : (POSITIONS[pos].level >= 5 ? "chief" : "instructor"),
-    positionUpdatedAt: Date.now(),
-    positionUpdatedBy: p.name || "",
-  });
-  return okRes({ id, position: pos, rank: POSITIONS[pos].title });
+  // Ускоренный путь: смена должности = та же строгая операция правки сотрудника
+  const res = await opStaffUpdate(se, db, { id, role: pos });
+  if (!res.ok) return res;
+  return okRes({ id, position: pos, rank: POSITIONS[pos].title, user: res.data?.user || null });
 }
 
 /* Миграция существующих аккаунтов (идемпотентно, только Developer) */
@@ -983,7 +1300,7 @@ const OPS = {
   review: opReview, deduct: opDeduct,
   academyCaptcha: opAcademyCaptcha, academyApply: opAcademyApply, academyStatus: opAcademyStatus,
   academyList: opAcademyList, academyReview: opAcademyReview,
-  academyFormGet: opAcademyFormGet, academyFormSave: opAcademyFormSave,
+  academyFormGet: opAcademyFormGet, academyFormSave: opAcademyFormSave, academyOpenSet: opAcademyOpenSet,
   rbacGet: opRbacGet, rbacSave: opRbacSave, assignPosition: opAssignPosition, migrateRbac: opMigrateRbac,
 };
 const PUBLIC_OPS = new Set([
