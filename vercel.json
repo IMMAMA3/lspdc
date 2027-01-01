@@ -1,16 +1,7 @@
 {
-  "$schema": "https://openapi.vercel.sh/vercel.json",
   "trailingSlash": false,
   "rewrites": [
-    { "source": "/", "destination": "/index.html" },
     { "source": "/ptd", "destination": "/ptd/index.html" },
-    { "source": "/ptd/", "destination": "/ptd/index.html" },
     { "source": "/ptd/:path*", "destination": "/ptd/index.html" }
-  ],
-  "headers": [
-    {
-      "source": "/ptd(.*)",
-      "headers": [{ "key": "Cache-Control", "value": "no-cache" }]
-    }
   ]
 }

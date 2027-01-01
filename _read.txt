@@ -1,0 +1,23 @@
+﻿128: - Проверка прокси без сайта:
+129:   `curl "https://<ваш-воркер>/identitytoolkit.googleapis.com/v1/projects?key=test"` —
+130:   должен вернуться JSON от Google, а не сброс соединения.
+131: - Вариант деплоя через CLI: `npx wrangler deploy` (настройки в `wrangler.toml`).
+132: 
+133: Альтернатива «без кода» только для своего компьютера: утилиты обхода DPI
+134: (zapret / GoodbyeDPI / ByeDPI) — возвращают доступ к googleapis.com без VPN,
+135: но устанавливать их каждому пользователю нереально, поэтому для общего сайта — прокси.
+136: 
+137: ## Публикация на GitHub Pages (бесплатно)
+138: 1. Создайте публичный репозиторий на GitHub (например, `lspd-center`).
+139: 2. Загрузите в **корень** репозитория 4 файла: `index.html`, `styles.css`, `app.js`, `firebase-config.js`
+140:    (README, start.bat и rules можно тоже — не помешают).
+141: 3. В репозитории: **Settings → Pages → Build and deployment → Source: Deploy from a branch** →
+142:    Branch: `main`, folder: `/ (root)` → **Save**.
+143: 4. Через 1–2 минуты сайт откроется по адресу `https://ВАШ_НИК.github.io/lspd-center/`.
+144: 5. **Обязательно:** Firebase Console → **Authentication → Settings → Authorized domains → Add domain** →
+145:    введите `ВАШ_НИК.github.io` (без https). Иначе вход с GitHub Pages может блокироваться.
+146: 6. Перед деплоем убедитесь, что вы зарегистрировали аккаунт разработчика локально —
+147:    после первой регистрации публичная регистрация автоматически закрывается
+148:    (маркер в `setup/status`), новые аккаунты создаёт только разработчик в панели.
+149: 
+150: Файл `firebase-config.js` будет виден всем — это нормально: web-ключ Firebase не является
