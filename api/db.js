@@ -193,6 +193,22 @@ function makeDb(auth) {
       }
       return out;
     },
+    /* Последние N документов по полю (orderBy + limit) — Firestore читает
+       только нужные документы, а не всю коллекцию (экономия квоты) */
+    async listRecent(col, field, limit = 200) {
+      const r = await call(`${BASE}:runQuery?key=${API_KEY}`, {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          structuredQuery: {
+            from: [{ collectionId: col, allDescendants: false }],
+            orderBy: [{ field: { fieldPath: field }, direction: "DESCENDING" }],
+            limit,
+          },
+        }),
+      });
+      const j = await mustJson(r, "Firestore");
+      return (Array.isArray(j) ? j : []).filter(e => e.document).map(e => docToPlain(e.document));
+    },
     /* Запрос с фильтром равенства (резервная ветка для старых правил) */
     async runQuery(col, filters, limit = 500) {
       const ff = f => ({ fieldFilter: { field: { fieldPath: f.field }, op: "EQUAL", value: toTyped(f.value) } });
@@ -424,24 +440,31 @@ async function readWithRetry(db, path, attempts = 2) {
 }
 
 /* Сессия = uids/{localId} -> userId -> профиль + актуальная матрица прав.
+   Быстрый путь: валидный 30-дневный токен уже содержит uid — не тратим лишнее
+   чтение Firestore на uids (это была основная причина 429 resource-exhausted).
    Если привязка потеряна (обновился anon-сеанс Firebase), но клиент прислал
    валидный session-токен — привязка восстанавливается автоматически. */
 async function getSession(db, body = {}) {
+  const tokenUser = await readSessionToken(body?.session);
+
+  // --- Быстрый путь по токену: 2 чтения (users + rbac) вместо 3 ---
+  if (tokenUser?.uid) {
+    let profile = null;
+    try { profile = await readWithRetry(db, `users/${tokenUser.uid}`); }
+    catch { throw Object.assign(new Error("Firestore upstream timeout"), { code: "unavailable" }); }
+    if (!profile) return { userId: tokenUser.uid, profile: null, matrix: defaultMatrix() };
+    const matrix = await loadMatrix(db).catch(() => defaultMatrix());
+    return { userId: tokenUser.uid, profile, matrix };
+  }
+
+  // --- Медленный путь (клиент без токена): привязка uids ---
   let bind = null;
   let bindError = null;
   try { bind = await readWithRetry(db, `uids/${db.localId}`); }
   catch (ex) { bindError = ex; }
 
-  const tokenUser = await readSessionToken(body?.session);
   let userId = bind?.userId || "";
-
-  // 1) Привязки нет (новый anon-сеанс / чистый браузер) — пробуем по токену
-  if (!userId && tokenUser?.uid) {
-    await db.bind(tokenUser.uid).catch(() => { });
-    userId = tokenUser.uid;
-  }
-  // 2) Привязка указывает на удалённого пользователя — тоже лечим по токену
-  if (!userId && bindError?.code === "unavailable") {
+  if (!userId && bindError) {
     // база не ответила — это НЕ потеря сессии, пусть клиент повторит
     throw Object.assign(new Error("Firestore upstream timeout"), { code: "unavailable" });
   }
@@ -450,15 +473,6 @@ async function getSession(db, body = {}) {
   let profile = null;
   try { profile = await readWithRetry(db, `users/${userId}`); }
   catch { throw Object.assign(new Error("Firestore upstream timeout"), { code: "unavailable" }); }
-
-  if (!profile && tokenUser?.uid && tokenUser.uid !== userId) {
-    // битая привязка, но токен валиден → перепривязываемся к своему профилю
-    profile = await db.get(`users/${tokenUser.uid}`).catch(() => null);
-    if (profile) {
-      userId = tokenUser.uid;
-      await db.bind(userId).catch(() => { });
-    }
-  }
   if (!profile) return { userId, profile: null, matrix: defaultMatrix() };
 
   const matrix = await loadMatrix(db).catch(() => defaultMatrix());
@@ -909,6 +923,45 @@ async function opGet(se, db, body) {
     if (!viewAll && !(viewOwn && ownsReport(doc, se.profile))) return deny();
   }
   return okRes(doc);
+}
+
+/* ============================================================
+   Единый снимок кабинета ОДНИМ запросом (вместо 8 отдельных вызовов).
+   Это главный фикс ошибки «Слишком много запросов»: раньше каждый тик
+   опроса порождал 8 Edge-вызовов, и каждый читал uids + users + rbac →
+   быстро упирались в квоту Firestore (429 resource-exhausted).
+   ============================================================ */
+async function opSync(se, db) {
+  const p = se.profile;
+  if (!p) return deny("Сессия не найдена.");
+  const pick = async (col, extra = {}) => {
+    const r = await opList(se, db, { col, ...extra });
+    return r.ok ? r.data : null;
+  };
+  const [users, balances, reports] = await Promise.all([
+    pick("users"),
+    pick("balances"),
+    pick("reports", { sort: { field: "submittedAt", desc: true } }),
+  ]);
+  // history: последние 200 записей запросом с лимитом (а не чтение всей коллекции)
+  let history = null;
+  try { history = await db.listRecent("history", "at", 200); }
+  catch { history = await pick("history", { limit: 200, sort: { field: "at", desc: true } }); }
+  const getCurrent = async col => {
+    const r = await opGet(se, db, { col, id: "current" });
+    return r.ok ? r.data : null;
+  };
+  const out = {
+    users, balances, history, reports,
+    form: await getCurrent("form"),
+    payouts: await getCurrent("payouts"),
+    integrations: await getCurrent("integrations"),
+  };
+  if (canPerm(p, "can_view_academy_apps", se.matrix)) {
+    const r = await opAcademyList(se, db, {});
+    out.academy = r.ok ? r.data : null;
+  }
+  return okRes(out);
 }
 
 /* ============================================================
@@ -1481,6 +1534,7 @@ async function opMigrateRbac(se, db) {
 const OPS = {
   login: opLogin, registerDev: opRegisterDev, setupStatus: opSetupStatus,
   list: opList, get: opGet, set: opSet, add: opAdd, update: opUpdate, delete: opDelete,
+  sync: opSync, // единый снимок кабинета одним запросом (анти-429)
   staffCreate: opStaffCreate, staffUpdate: opStaffUpdate,
   sessionCheck: opSessionCheck,
   review: opReview, deduct: opDeduct,
@@ -1548,7 +1602,9 @@ export default async function handler(request) {
       "unauthenticated": "Сессия истекла. Войдите заново.",
       "permission-denied": "База отклонила запрос (permission-denied). Сообщите разработчику.",
     };
-    return json({ ...errRes(code, msgMap[code] || ex?.message || "Ошибка обращения к базе.", code === "unauthenticated" ? 401 : 502),
+    // 429 отдаём как 429: клиент НЕ ретраит сразу, а включает паузу-бэкофф
+    const status = code === "unauthenticated" ? 401 : (code === "resource-exhausted" ? 429 : 502);
+    return json({ ...errRes(code, msgMap[code] || ex?.message || "Ошибка обращения к базе.", status),
       auth: authOut(auth) });
   }
 }
