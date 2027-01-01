@@ -100,7 +100,7 @@
           await dbCall({ op: "registerDev", login, pass, name, rank });
           document.getElementById("setupState").innerHTML = `
             <h1 class="grad-text" style="font-size:22px;text-align:center">Готово ✅</h1>
-            <p class="muted" style="text-align:center">Аккаунт разработчика создан. Теперь войдите на главной странице сайта с этим логином и паролем.</p>`;
+            <p class="muted" style="text-align:center">Аккаунт разработчика создан. Теперь войдите в закрытом разделе <b>/ptd</b> («Отдел PTD» на главной странице) с этим логином и паролем.</p>`;
           toast("Аккаунт разработчика создан", "ok");
         } catch (ex) {
           err.hidden = false;

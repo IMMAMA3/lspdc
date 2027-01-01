@@ -1,0 +1,60 @@
+/* ============ LSPD Center — публичная главная (landing) ============ */
+/* Расширяет styles.css: тёмная тактическая тема, glassmorphism, адаптив */
+body.landing{min-height:100vh}
+.land-content{padding-top:0}
+.land-nav{display:flex;align-items:center;gap:8px;flex:0 0 auto}
+.land-nav-link{text-decoration:none;display:inline-flex;align-items:center;height:38px}
+.land-nav-link:hover{color:var(--ink);background:var(--glass-2)}
+
+/* ---------- Hero ---------- */
+.hero{display:grid;gap:14px;padding:30px;text-align:left}
+.hero h1{font-size:clamp(24px,4vw,38px);line-height:1.15}
+.hero-sub{color:var(--muted);max-width:80ch;font-size:15px}
+.hero-actions{margin-top:4px}
+.land-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px;margin:4px 0}
+.land-stat{padding:14px 16px;border:1px solid var(--stroke);border-radius:14px;background:rgba(10,15,35,.35);display:grid;gap:2px}
+.land-stat b{font-size:19px}
+.land-stat span{font-size:12px;color:var(--muted)}
+
+/* ---------- Информационные блоки ---------- */
+.land-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:14px}
+.land-card h2{font-size:21px;margin-bottom:12px}
+.land-card h3{font-size:18px;margin-bottom:10px}
+.land-list{display:grid;gap:8px;list-style:none;color:var(--muted);font-size:14px}
+.land-list li{padding:10px 12px;border:1px solid var(--stroke);border-radius:12px;background:rgba(10,15,35,.3)}
+.land-list b{color:var(--ink)}
+.land-checklist{display:grid;gap:8px;list-style:none;margin-top:8px}
+.land-checklist li{padding:10px 12px;border:1px solid var(--stroke);border-radius:12px;background:rgba(10,15,35,.3);font-size:14px}
+.land-checklist b{color:var(--ink)}
+
+/* ---------- Форма заявления ---------- */
+.land-form{display:grid;gap:14px}
+.land-captcha{display:flex;gap:10px;align-items:flex-end;padding:12px;border-radius:14px}
+.land-captcha .field{flex:1}
+.land-captcha .btn{flex:0 0 auto;height:42px;width:42px;padding:0;border-radius:12px;justify-content:center}
+
+/* Honeypot: скрыт от людей, но видим простым ботам */
+.hp-field{position:absolute;left:-9999px;top:-9999px;width:1px;height:1px;overflow:hidden;opacity:0;pointer-events:none}
+
+/* Результат отправки заявления */
+.land-result{padding:18px;display:grid;gap:8px;border-color:rgba(52,211,153,.45);background:rgba(5,150,105,.12)}
+.land-result b{font-size:16px}
+.land-result .code{font-family:Consolas,monospace;font-size:20px;font-weight:800;letter-spacing:2px;color:var(--ok);padding:8px 12px;border:1px dashed rgba(52,211,153,.5);border-radius:12px;justify-self:start;background:rgba(2,6,23,.4)}
+.land-result .muted{font-size:13px}
+
+/* Статус заявки */
+.land-status{margin-top:12px;padding:16px;border:1px solid var(--stroke);border-radius:14px;background:rgba(10,15,35,.35);display:grid;gap:8px}
+.land-status .status-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.land-status .comment{padding:10px 12px;border-left:3px solid var(--stroke-2);border-radius:10px;background:rgba(10,15,35,.3);font-size:14px;white-space:pre-wrap}
+
+/* Якорная прокрутка к форме с учётом липкой шапки */
+#apply,#requirements{scroll-margin-top:96px}
+
+@media(max-width:767px){
+  .hero{padding:20px 16px}
+  .hero h1{font-size:26px}
+  .land-nav-link{padding:8px 10px;font-size:12px}
+  .brand-text{font-size:16px}
+  .land-captcha{flex-wrap:wrap}
+  .land-captcha .btn{width:100%;height:44px}
+}

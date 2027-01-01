@@ -1,0 +1,6 @@
+{
+  "rewrites": [
+    { "source": "/ptd", "destination": "/ptd/index.html" },
+    { "source": "/ptd/:path*", "destination": "/ptd/index.html" }
+  ]
+}

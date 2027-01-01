@@ -3,12 +3,13 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>LSPD Center — Evolve-RP</title>
+  <title>LSPD Center · Evolve RP — Полицейская Академия (Saint-Louis)</title>
+  <meta name="description" content="Официальный портал LSPD Evolve RP (Saint-Louis): требования и набор в Полицейскую Академию, подача заявления онлайн.">
   <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="landing.css">
 </head>
-<body>
+<body class="landing">
 
-  <!-- Анимированный фон -->
   <div class="bg" aria-hidden="true">
     <div class="orb orb-1"></div>
     <div class="orb orb-2"></div>
@@ -17,64 +18,156 @@
   </div>
   <div class="sparkles" id="sparkles" aria-hidden="true"></div>
 
-  <!-- Экран входа -->
-  <section id="authScreen" class="screen auth-screen">
-    <div class="auth-center">
-      <div class="brand-row">
-        <div class="badge-lspd">LSPD</div>
-        <div class="brand-text">Center <em>· Evolve-RP</em></div>
-      </div>
-      <div class="glass card auth-card pop-in">
-        <h1 class="grad-text">Вход в систему</h1>
-        <p class="muted">Отчёты инструкторов · одобрение · панель разработчика</p>
-        <form id="loginForm" autocomplete="off">
-          <label class="field">
-            <span>Логин</span>
-            <input id="loginLogin" type="text" placeholder="например, ivanov" autocomplete="username" required>
-          </label>
-          <label class="field">
-            <span>Пароль</span>
-            <input id="loginPass" type="password" placeholder="••••••••" autocomplete="current-password" required>
-          </label>
-          <button class="btn btn-primary btn-block shine" type="submit" id="authSubmit">Войти <span class="arrow">→</span></button>
-          <div id="loginError" class="form-error" hidden></div>
-        </form>
-        <div class="demo-hint">
-          <div class="demo-title">Доступ в систему</div>
-          <div class="hint" style="text-align:center">Аккаунты выдаёт разработчик. Забыли пароль — обратитесь к нему.</div>
-        </div>
-      </div>
+  <!-- Навигация: логотип + единственная вкладка «Отдел PTD» (закрытый раздел /ptd) -->
+  <header class="topbar glass">
+    <div class="brand-row">
+      <div class="badge-lspd small">LSPD</div>
+      <div class="brand-text">Center <em>· Evolve RP</em></div>
     </div>
-  </section>
+    <nav class="land-nav">
+      <a class="tab land-nav-link" href="ptd/" title="Закрытый раздел PTD — вход для сотрудников">🛡 Отдел PTD</a>
+    </nav>
+  </header>
 
-  <!-- Основное приложение -->
-  <section id="appScreen" class="screen hidden">
-    <header class="topbar glass">
-      <div class="brand-row">
-        <div class="badge-lspd small">LSPD</div>
-        <div class="brand-text">Center</div>
+  <main class="content land-content">
+
+    <!-- Hero -->
+    <section class="glass card hero pop-in">
+      <span class="chip rank">Сервер Saint-Louis · Evolve RP</span>
+      <h1 class="grad-text">Полицейский Департамент Лос-Сантоса</h1>
+      <p class="hero-sub">
+        LSPD — силовая структура штата: патрулирование улиц, борьба с преступностью и защита
+        граждан Лос-Сантоса. Учебный отдел <b>PTD</b> готовит новобранцев: инструкторы проводят
+        лекции, теорию, практику ареста и трафик-стопы, а руководство принимает экзамены и ведёт
+        журнал личного состава.
+      </p>
+      <div class="land-stats">
+        <div class="land-stat"><b>LSPD</b><span>Департамент полиции</span></div>
+        <div class="land-stat"><b>PTD</b><span>Учебный отдел</span></div>
+        <div class="land-stat"><b>Академия</b><span>Набор открыт</span></div>
       </div>
-      <nav class="tabs" id="navTabs"></nav>
-      <div class="user-chip">
-        <div class="user-meta">
-          <b id="uiUserName"></b>
-          <span id="uiUserRole"></span>
+      <div class="fb-toolbar hero-actions">
+        <a class="btn btn-primary shine" href="#apply">Подать заявление <span class="arrow">→</span></a>
+        <a class="btn" href="#requirements">Требования</a>
+      </div>
+    </section>
+
+    <!-- Структура департамента и академии -->
+    <section class="land-grid">
+      <div class="glass card land-card">
+        <h3>🏛 Структура департамента</h3>
+        <ul class="land-list">
+          <li><b>Руководство</b> — шериф, полковники и майоры: управление составом, экзамены, дисциплина.</li>
+          <li><b>Офицерский состав</b> — лейтенанты, сержанты и офицеры: патрули, наставничество, инструктажи.</li>
+          <li><b>Инструкторы PTD</b> — проводят обучение курсантов и фиксируют результаты экзаменов.</li>
+          <li><b>Кадеты</b> — новобранцы, проходящие программу Полицейской Академии.</li>
+        </ul>
+      </div>
+      <div class="glass card land-card">
+        <h3>🎓 Полицейская Академия</h3>
+        <ul class="land-list">
+          <li><b>Лекция</b> — основы работы департамента и регламента.</li>
+          <li><b>Теория</b> — законы штата: УК, АК, ФП.</li>
+          <li><b>Арест</b> — процедура задержания и оформление.</li>
+          <li><b>10-55</b> — трафик-стоп: остановка транспорта, проверка документов, доклад в рацию.</li>
+        </ul>
+      </div>
+    </section>
+
+    <!-- Требования -->
+    <section id="requirements" class="glass card land-card pop-in">
+      <h2 class="grad-text">Требования для вступления в Академию</h2>
+      <ul class="land-checklist">
+        <li>✅ <b>Прописка в штате</b> — постоянное проживание в Сан-Луисе (действующий договор).</li>
+        <li>✅ <b>Законопослушность</b> — отсутствие судимостей и активных розысков.</li>
+        <li>✅ <b>Лицензии</b> — водительские права и лицензия на оружие.</li>
+        <li>✅ <b>Медицинская карта</b> — пройденная медкомиссия (годен к службе).</li>
+        <li>✅ <b>Знание базовых законов</b> — УК, АК и ФП (Федеральный Протокол).</li>
+        <li>✅ <b>Возраст</b> — адекватный OOC-возраст и понимание RP-правил сервера.</li>
+      </ul>
+      <div class="hint" style="margin-top:10px">Все требования подтверждаются скриншотами: <code>/pass</code> + <code>/time</code>, <code>/licenses</code> + <code>/time</code> и выписка из тира <code>/myskill</code> + <code>/time</code>.</div>
+    </section>
+    <!-- Подача заявления в Академию (публично, без входа) -->
+    <section id="apply" class="glass card land-card pop-in">
+      <h2 class="grad-text">Подача заявления в Полицейскую Академию LSPD</h2>
+      <p class="muted" style="margin-bottom:14px">Заполните форму — руководство PTD рассмотрит заявку. Скриншоты загрузите на Imgur (imgur.com) или Yapx (yapx.ru) и вставьте прямые ссылки.</p>
+
+      <form id="applyForm" class="land-form" autocomplete="off" novalidate>
+        <div class="grid grid-2">
+          <label class="field">
+            <span>Игровой никнейм (Имя_Фамилия) *</span>
+            <input id="af_nick" name="nick" type="text" placeholder="John_Carter" maxlength="41" required>
+          </label>
+          <div class="grid grid-2" style="gap:10px">
+            <label class="field">
+              <span>Возраст (OOC) *</span>
+              <input id="af_age" name="age" type="number" min="12" max="80" placeholder="18" required>
+            </label>
+            <label class="field">
+              <span>Игровой уровень (LVL) *</span>
+              <input id="af_level" name="level" type="number" min="1" max="100" placeholder="12" required>
+            </label>
+          </div>
         </div>
-        <div class="avatar" id="uiUserAvatar"></div>
-        <button class="btn btn-ghost btn-icon" id="btnLogout" title="Выйти">⏻</button>
+
+        <label class="field">
+          <span>Скриншот статистики / паспорта (/pass + /time) *</span>
+          <input id="af_stat" name="statShot" type="url" placeholder="https://imgur.com/… или https://yapx.ru/…" required>
+        </label>
+        <label class="field">
+          <span>Скриншот лицензий (/licenses + /time) *</span>
+          <input id="af_lic" name="licShot" type="url" placeholder="https://imgur.com/… или https://yapx.ru/…" required>
+        </label>
+        <label class="field">
+          <span>Скриншот выписки из тира (/myskill + /time) *</span>
+          <input id="af_skill" name="skillShot" type="url" placeholder="https://imgur.com/… или https://yapx.ru/…" required>
+        </label>
+
+        <label class="field">
+          <span>Связь: ссылка на VK или Discord *</span>
+          <input id="af_contact" name="contact" type="text" placeholder="https://vk.com/… или discord: username#0000" maxlength="160" required>
+        </label>
+
+        <label class="field">
+          <span>Почему хотите вступить в LSPD и знакомы ли с ФП/УК/АК? *</span>
+          <textarea id="af_about" name="about" placeholder="Расскажите о себе и опыте…" maxlength="2000" required></textarea>
+        </label>
+
+        <!-- Honeypot: скрытое поле-ловушка для ботов (реальные пользователи его не видят) -->
+        <div class="hp-field" aria-hidden="true">
+          <label>Не заполняйте это поле<input id="af_website" name="website_url" type="text" tabindex="-1" autocomplete="off"></label>
+        </div>
+
+        <!-- Мини-капча (вопрос приходит с сервера, ответ проверяется на сервере) -->
+        <div class="glass land-captcha">
+          <label class="field" style="margin:0">
+            <span id="af_captcha_label">Контрольный вопрос…</span>
+            <input id="af_captcha" type="number" inputmode="numeric" placeholder="Ваш ответ" required>
+          </label>
+          <button class="btn btn-ghost btn-sm" type="button" id="af_captcha_refresh" title="Другой вопрос">⟳</button>
+        </div>
+
+        <button class="btn btn-primary btn-block shine" type="submit" id="af_submit">Отправить заявление <span class="arrow">→</span></button>
+        <div id="af_error" class="form-error" hidden></div>
+      </form>
+
+      <!-- Результат отправки -->
+      <div id="af_result" class="glass land-result hidden"></div>
+
+      <!-- Проверка статуса заявки по никнейму -->
+      <hr class="divider" style="margin:18px 0">
+      <h3 style="font-size:17px;margin-bottom:8px">🔎 Статус вашей заявки</h3>
+      <div class="fb-toolbar" style="align-items:flex-end">
+        <label class="field" style="flex:2;min-width:200px;margin:0"><span>Игровой никнейм</span>
+          <input id="sf_nick" type="text" placeholder="John_Carter" maxlength="41"></label>
+        <button class="btn" type="button" id="sf_check">Проверить статус</button>
       </div>
-      <button class="btn btn-ghost btn-icon" id="btnBurger" title="Меню" aria-label="Открыть меню">☰</button>
-    </header>
+      <div id="sf_result" class="land-status hidden"></div>
+    </section>
 
-    <!-- Мобильная навигация (выдвижное меню, видно только на телефонах) -->
-    <div id="drawerOverlay" class="drawer-overlay"></div>
-    <nav id="mobileNav" class="drawer glass" aria-label="Мобильное меню"></nav>
-    <main class="content" id="views"></main>
-  </section>
+  </main>
 
-  <div id="modalRoot"></div>
   <div id="toastRoot" class="toast-root"></div>
-
-  <script type="module" src="app.js"></script>
+  <script type="module" src="landing.js"></script>
 </body>
 </html>

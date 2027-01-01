@@ -11,22 +11,35 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    // Безопасные функции: не падают, если документов ещё нет
+    // Безопасные функции: не падают, если документов/полей ещё нет.
+    // ВАЖНО: любая ОШИБКА в правилах = отказ (permission-denied). Поэтому все
+    // обращения к полям — через .get(field, default), иначе старые аккаунты без
+    // карты perms и старые отчёты без instructorId валили чтение целиком.
+    function authOk() {
+      return request.auth != null;
+    }
     function myUserId() {
-      return exists(/databases/$(database)/documents/uids/$(request.auth.uid))
-        ? get(/databases/$(database)/documents/uids/$(request.auth.uid)).data.userId
-        : null;
+      return authOk() && exists(/databases/$(database)/documents/uids/$(request.auth.uid))
+        ? get(/databases/$(database)/documents/uids/$(request.auth.uid)).data.get('userId', '')
+        : '';
     }
     function myProfile() {
-      return myUserId() != null && exists(/databases/$(database)/documents/users/$(myUserId()))
+      return myUserId() != '' && exists(/databases/$(database)/documents/users/$(myUserId()))
         ? get(/databases/$(database)/documents/users/$(myUserId()))
         : null;
     }
+    function myRole() {
+      return myProfile() == null ? '' : myProfile().data.get('role', '');
+    }
     function isDev() {
-      return myProfile() != null && myProfile().data.role == 'developer';
+      return myRole() == 'developer';
     }
     function has(p) {
-      return myProfile() != null && (myProfile().data.role == 'developer' || myProfile().data.perms[p] == true);
+      return myProfile() != null
+        && (myRole() == 'developer'
+            || (('perms' in myProfile().data)
+                && (p in myProfile().data.perms)
+                && myProfile().data.perms[p] == true));
     }
 
     // Связка анонимной сессии -> профиль (пишет сервер от имени той же сессии)
@@ -42,26 +55,26 @@ service cloud.firestore {
       // аккаунт (разработчик) — саморегистрация до маркера setup.
       allow create: if isDev()
         || (has('create_instructors')
-            && myProfile().data.role != 'instructor'
-            && request.resource.data.role in ['instructor', 'chief'])
+            && myRole() != 'instructor'
+            && request.resource.data.get('role', '') in ['instructor', 'chief'])
         || (request.auth.uid == uid
-            && myUserId() == null
+            && myUserId() == ''
             && !exists(/databases/$(database)/documents/users/$(request.auth.uid))
             && !exists(/databases/$(database)/documents/setup/status)
-            && request.resource.data.role == 'developer');
+            && request.resource.data.get('role', '') == 'developer');
       allow update: if isDev();
       allow delete: if isDev()
         || (has('create_instructors')
-            && myProfile().data.role != 'instructor'
+            && myRole() != 'instructor'
             && uid != myUserId()
-            && resource.data.role != 'developer');
+            && resource.data.get('role', '') != 'developer');
     }
 
     // Маркер «разработчик уже зарегистрирован» — закрывает публичную регистрацию
     match /setup/{doc} {
       allow read: if request.auth != null;
       allow create, update: if isDev()
-        || (myUserId() == null && request.auth.uid == request.resource.data.developer);
+        || (myUserId() == '' && request.auth.uid == request.resource.data.get('developer', ''));
       allow delete: if isDev();
     }
 
@@ -83,16 +96,21 @@ service cloud.firestore {
       allow write: if isDev();
     }
 
-    // Отчёты
+    // Отчёты.
+    // Чтение — любой аутентифицированной сессии: браузер к Firestore напрямую не ходит,
+    // все запросы идут через серверный шлюз /api/db, который сам ограничивает выборку
+    // (opList/opGet): инструктор получает ТОЛЬКО свои отчёты по всем полям автора
+    // (id/логин/ник, старые и новые записи), руководство с правом approve — все.
+    // Правило «resource.data.instructorId == myUserId()» давало ОШИБКУ (→ отказ) на
+    // старых отчётах без поля instructorId и обрезало список — убрано намеренно.
     match /reports/{id} {
-      allow read: if request.auth != null
-        && (resource.data.instructorId == myUserId() || has('approve') || has('edit_reports'));
-      allow create: if request.auth != null
-        && request.resource.data.instructorId == myUserId()
-        && request.resource.data.status == 'pending';
+      allow read: if authOk();
+      allow create: if authOk()
+        && request.resource.data.get('instructorId', '') == myUserId()
+        && request.resource.data.get('status', '') == 'pending';
       // Инструктор не может изменять собственные отчёты, даже с выданным доступом
-      allow update: if !(myProfile().data.role == 'instructor' && resource.data.instructorId == myUserId())
-        && (has('edit_reports') || (has('approve') && resource.data.status == 'pending'));
+      allow update: if !(myRole() == 'instructor' && resource.data.get('instructorId', '') == myUserId())
+        && (has('edit_reports') || (has('approve') && resource.data.get('status', '') == 'pending'));
       allow delete: if isDev();
     }
 
@@ -107,6 +125,21 @@ service cloud.firestore {
       allow read:  if request.auth != null;
       allow create: if has('manage_balance') || has('approve');
       allow update, delete: if false;
+    }
+
+    // Заявки в Полицейскую Академию LSPD (публичная форма главной страницы).
+    // Пишет и читает их ТОЛЬКО серверный шлюз /api/db от имени анонимной сессии:
+    // для публичных операций (apply/status) профиля нет — myProfile() == null,
+    // поэтому чтение открыто любой аутентифицированной сессии (request.auth != null
+    // всегда есть после ensureAuth), а вся бизнес-логика и антиспам — в api/db.js.
+    match /academy_apps/{id} {
+      allow read: if request.auth != null;
+      allow write: if request.auth != null;
+    }
+
+    // Техническая коллекция rate limit (хэш IP+браузер → время последней заявки)
+    match /academy_rl/{id} {
+      allow read, write: if request.auth != null;
     }
   }
 }

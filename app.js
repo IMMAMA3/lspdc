@@ -105,6 +105,7 @@ const S = {
   sessionId: localStorage.getItem(SESSION_KEY) || null, // читается синхронно при инициализации — мгновенный вход без мелькания логина
   users: [], form: null, payouts: {}, reports: [], balances: {}, history: [],
   reportsLoaded: false, // список отчётов получен с сервера (до этого на дашборде — кеш-зеркало)
+  academy: [],          // заявки в Полицейскую Академию (только для руководства/разработчика)
   integrations: {},
   ptd: { rows: [], status: "idle", error: null, loadedAt: 0, q: "", rankSel: "" }, // состав PTD (кэш Google Таблицы)
   logs: { rows: [], status: "idle", error: null, loadedAt: 0, page: 1, q: "", typeSel: "" }, // живой журнал LSPD
@@ -226,8 +227,11 @@ function doLogout() {
   S.sessionId = null;
   S.profile = null;
   S.reports = [];
+  S.academy = [];
   S.reportsLoaded = false;
+  S.view = "dash"; // экран входа живёт по адресу /ptd
   localStorage.removeItem(SESSION_KEY);
+  syncUrl(true);
   showAuth();
 }
 
@@ -271,7 +275,10 @@ function enterApp() {
   if (!S.profile) return;
   if (!S.inApp) {
     S.inApp = true;
-    S.view = "dash";
+    // Глубокие ссылки /ptd/<раздел>: после обновления открывается тот же раздел
+    const fromUrl = viewFromUrl();
+    S.view = navTabs().some(t => t.id === fromUrl) ? fromUrl : "dash";
+    syncUrl(true);
     document.getElementById("authScreen").classList.add("hidden");
     document.getElementById("appScreen").classList.remove("hidden");
     document.getElementById("btnLogout").onclick = doLogout;
@@ -371,19 +378,32 @@ async function pollNow() {
   if (!S.inApp || pollBusy) return;
   pollBusy = true;
   try {
-    const [users, balances, history, reports] = await Promise.all([
+    const [users, balances, history] = await Promise.all([
       dbCall({ op: "list", col: "users" }),
       dbCall({ op: "list", col: "balances" }),
       dbCall({ op: "list", col: "history", limit: 200, sort: { field: "at", desc: true } }),
-      dbCall({ op: "list", col: "reports", sort: { field: "submittedAt", desc: true } }),
     ]);
     applyUsers(users);
     if (!S.inApp) return; // вышли из аккаунта во время опроса
     S.balances = {};
     (Array.isArray(balances) ? balances : []).forEach(b => { S.balances[b.id] = b.amount || 0; });
     S.history = Array.isArray(history) ? history : [];
-    applyReports(reports || []);
+    // Отчёты — отдельным запросом: сбой выборки не должен обнулять весь кабинет.
+    // Раньше отчёты шли в общем Promise.all вместе с users/balances/history:
+    // одна ошибка (например, отказ правил на фильтр instructorId) валила весь опрос,
+    // applyReports() не вызывался и у инструктора оставался пустой список.
+    try {
+      applyReports(await dbCall({ op: "list", col: "reports", sort: { field: "submittedAt", desc: true } }));
+    } catch (ex) {
+      console.error("Ошибка загрузки отчётов:", ex?.code || ex?.message || ex);
+      S.reportsLoaded = true; // не залипаем в состоянии «загрузка / по кешу»
+      if (ex?.code === "unauthenticated") { toast("Сессия истекла. Войдите заново.", "bad"); doLogout(); return; }
+    }
     await applyMeta();
+    // Заявки в Академию подтягиваем только тем, кому доступна вкладка
+    if (can("approve")) {
+      try { S.academy = await dbCall({ op: "academyList" }); } catch (e) { console.error("Заявки Академии:", e?.message || e); }
+    }
     if (S.view === "users") updateUsersTable(); // фоновый список справа, форму не трогаем
     safeRenderView(); // полный рендер — только если пользователь не в форме/вводе
   } catch (ex) {
@@ -424,38 +444,69 @@ async function refetchReports() {
   }
 }
 
+/* ---------- URL-роутер раздела /ptd (History API) ---------- */
+/* Маршруты: /ptd (обзор) и /ptd/<раздел>. Приложение теперь живёт только
+   под этим маршрутом; главная «/» — публичная страница landing. */
+const PTD_BASE = (() => {
+  const p = String(location.pathname || "/");
+  const i = p.indexOf("/ptd");
+  return i >= 0 ? p.slice(0, i) + "/ptd" : "/ptd";
+})();
+const VIEWS_URL = ["dash", "reports", "fill", "payroll", "staff", "logs", "cadets", "builder", "users", "academy"];
+
+function viewFromUrl() {
+  const p = String(location.pathname || "");
+  const m = /^.*\/ptd\/([a-z]+)\/?$/.exec(p);
+  return m && VIEWS_URL.includes(m[1]) ? m[1] : "dash";
+}
+function syncUrl(replace = false) {
+  const url = S.view === "dash" ? PTD_BASE : `${PTD_BASE}/${S.view}`;
+  try { (replace ? history.replaceState : history.pushState)({ view: S.view }, "", url); } catch { /* file:// — без URL */ }
+}
+// Переход на раздел: состояние + URL + отрисовка (единая точка для всех кнопок)
+function go(view) {
+  S.view = view;
+  window.scrollTo({ top: 0 });
+  syncUrl();
+  renderNav();
+  renderView();
+}
+window.addEventListener("popstate", () => {
+  if (!S.inApp) return;
+  S.view = viewFromUrl();
+  renderNav();
+  renderView();
+});
+
 /* ---------- Навигация ---------- */
-function renderNav() {
+function navTabs() {
   const tabs = [{ id: "dash", label: "📊 Обзор" }];
   tabs.push({ id: "reports", label: "🗂 Отчёты" });
   tabs.push({ id: "fill", label: "📝 Отправить" });
   tabs.push({ id: "payroll", label: "💰 Выплаты" });
-  tabs.push({ id: "ptd", label: "🛡 Состав PTD" });
+  tabs.push({ id: "staff", label: "🛡 Состав PTD" });
   tabs.push({ id: "logs", label: "📜 Логи LSPD" });
+  if (can("approve")) tabs.push({ id: "academy", label: "🎓 Заявки в Академию" });
   if (can("approve")) tabs.push({ id: "cadets", label: "🎓 Кадеты" });
   if (can("build_forms")) tabs.push({ id: "builder", label: "🧩 Конструктор" });
   // Панель доступов недоступна роли «инструктор», даже если галочка была выдана
   if (can("create_instructors") && !isInst()) tabs.push({ id: "users", label: "👥 Пользователи" });
+  return tabs;
+}
 
+function renderNav() {
+  const tabs = navTabs();
   const nav = document.getElementById("navTabs");
   nav.innerHTML = tabs.map(t => `<button class="tab ${t.id === S.view ? "active" : ""}" data-view="${t.id}">${t.label}</button>`).join("");
-  nav.querySelectorAll(".tab").forEach(b => b.onclick = () => {
-    S.view = b.dataset.view;
-    window.scrollTo({ top: 0 }); // заголовок раздела всегда виден под шапкой
-    renderNav(); renderView();
-  });
+  const onTab = b => go(b.dataset.view);
+  nav.querySelectorAll(".tab").forEach(b => b.onclick = () => onTab(b));
 
   // Мобильное меню (плитки в выдвижной панели) — рендерим тот же список вкладок
   const mnav = document.getElementById("mobileNav");
   if (mnav) {
     mnav.innerHTML = tabs.map(t =>
       `<button class="m-tile ${t.id === S.view ? "active" : ""}" data-view="${t.id}">${t.label}</button>`).join("");
-    mnav.querySelectorAll(".m-tile").forEach(b => b.onclick = () => {
-      closeMobileNav();
-      S.view = b.dataset.view;
-      window.scrollTo({ top: 0 }); // заголовок раздела всегда виден под шапкой
-      renderNav(); renderView();
-    });
+    mnav.querySelectorAll(".m-tile").forEach(b => b.onclick = () => { closeMobileNav(); onTab(b); });
   }
 }
 
@@ -486,10 +537,11 @@ function renderView() {
   if (S.view === "fill")     { v.innerHTML = viewFill(); bindFill(); }
   if (S.view === "payroll")  { v.innerHTML = viewPayroll(); bindPayroll(); }
   if (S.view === "cadets")   v.innerHTML = viewCadets();
-  if (S.view === "ptd")      { v.innerHTML = viewPtd(); bindPtd(); }
+  if (S.view === "staff")    { v.innerHTML = viewPtd(); bindPtd(); }
   if (S.view === "logs")     { v.innerHTML = viewLogs(); bindLogs(); }
   if (S.view === "builder")  { v.innerHTML = viewBuilder(); bindBuilder(); }
   if (S.view === "users")    { v.innerHTML = viewUsers(); bindUsers(); }
+  if (S.view === "academy")  { v.innerHTML = viewAcademy(); bindAcademy(); }
 }
 /* ---------- Статусы / роутер-хелперы ---------- */
 const STATUS_RU = { pending: "На рассмотрении", approved: "Одобрен", rejected: "Отклонён" };
@@ -520,7 +572,7 @@ const isMyReport = r => {
   const keys = myAuthorKeys();
   if (!keys.length) return false;
   const fields = [
-    r.instructorId, r.userId, r.uid, r.login, r.nick,
+    r.instructorId, r.userId, r.uid, r.authorId, r.login, r.nick,
     r.author, r.instructor, r.instructorName, r.userName,
   ];
   return fields.some(f => f && keys.includes(normAuthor(f)));
@@ -596,11 +648,7 @@ function viewDash() {
 }
 
 function bindDash() {
-  document.querySelectorAll("[data-go]").forEach(b => b.onclick = () => {
-    S.view = b.dataset.go;
-    window.scrollTo({ top: 0 }); // заголовок раздела всегда виден под шапкой
-    renderNav(); renderView();
-  });
+  document.querySelectorAll("[data-go]").forEach(b => b.onclick = () => go(b.dataset.go));
 }
 
 /* ---------- Отчёты ---------- */
@@ -726,7 +774,7 @@ function bindFill() {
         op: "add", col: "reports",
         data: {
           instructorId: myId(), instructorName: S.profile.name,
-          userId: myId(), uid: myId(),
+          userId: myId(), uid: myId(), authorId: myId(),
           login: S.profile.login || S.profile.email || "",
           nick: S.profile.name, author: S.profile.name,
           instructor: S.profile.name,
@@ -737,7 +785,7 @@ function bindFill() {
       // Принудительный рефетч с сервера (в обход кеша)
       await refetchReports();
       toast("Отчёт отправлен на рассмотрение!", "ok");
-      S.view = "reports"; renderNav(); renderView();
+      go("reports");
     } catch (ex) { toast(authErrorRu(ex), "bad"); }
     submit.disabled = false;
     submit.innerHTML = original;
@@ -1403,6 +1451,103 @@ function renderLogsBody() {
   const next = document.getElementById("logsNext");
   if (prev) prev.onclick = () => { S.logs.page--; renderLogsBody(); };
   if (next) next.onclick = () => { S.logs.page++; renderLogsBody(); };
+}
+
+/* ---------- Заявки в Полицейскую Академию (главная страница → /ptd) ---------- */
+const ACAD_STATUS_RU = { pending: "На рассмотрении", approved: "Одобрена", rejected: "Отклонена" };
+const acadStatusChip = s => `<span class="chip ${s}">● ${ACAD_STATUS_RU[s] || s}</span>`;
+const acadDay = ts => ts ? new Date(ts).toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", year: "2-digit", hour: "2-digit", minute: "2-digit" }) : "—";
+
+function viewAcademy() {
+  const filter = window.__acadFilter || "pending";
+  const all = S.academy || [];
+  const list = filter === "all" ? all : all.filter(a => a.status === filter);
+  const cnt = st => all.filter(a => a.status === st).length;
+  const filters = [["pending", "На рассмотрении"], ["approved", "Одобрены"], ["rejected", "Отклонены"], ["all", "Все"]]
+    .map(([k, l]) => `<button class="tab ${filter === k ? "active" : ""}" data-af="${k}">${l}${k === "all" ? "" : ` · ${cnt(k)}`}</button>`).join("");
+
+  const rows = list.map(a => `<tr>
+      <td data-l="Кандидат"><b>${esc(a.nick)}</b><span class="sub">${acadDay(a.createdAt)} · код ${esc(a.code || "—")}</span></td>
+      <td data-l="Возраст / LVL">${esc(a.age ?? "—")} лет<span class="sub">LVL ${esc(a.level ?? "—")}</span></td>
+      <td data-l="Связь"><span style="word-break:break-word">${esc(a.contact || "—")}</span></td>
+      <td data-l="Статус">${acadStatusChip(a.status)}</td>
+      <td><div class="fb-toolbar">
+        <button class="btn btn-sm" data-acad-view="${esc(a.id)}">Анкета</button>
+        ${a.status === "pending" ? `
+          <button class="btn btn-sm btn-ok" data-acad-ok="${esc(a.id)}">Одобрить</button>
+          <button class="btn btn-sm btn-bad" data-acad-no="${esc(a.id)}">Отклонить</button>` : ""}
+      </div></td>
+    </tr>`).join("");
+
+  return `
+  <div class="page-head">
+    <h2 class="grad-text">🎓 Заявки в Академию</h2>
+    <span class="chip rank">${all.length} всего · ${cnt("pending")} ждут решения</span>
+  </div>
+  <div class="tabs" style="justify-content:flex-start">${filters}</div>
+  <div class="glass table-wrap cardify">
+    ${list.length ? `<table>
+      <thead><tr><th>Кандидат</th><th>Возраст / LVL</th><th>Связь</th><th>Статус</th><th>Действия</th></tr></thead>
+      <tbody>${rows}</tbody></table>` : `<div class="empty">Заявок в этом статусе нет 🎓</div>`}
+  </div>
+  <div class="glass card hint">Анкеты приходят с публичной главной страницы: игрок заполняет форму и скриншоты (статистика/паспорт, лицензии, тир), затем руководство одобряет или отклоняет заявку. Статус и комментарий проверяющего кандидат видит на главной странице по своему никнейму.</div>`;
+}
+
+function bindAcademy() {
+  document.querySelectorAll("[data-af]").forEach(b => b.onclick = () => { window.__acadFilter = b.dataset.af; renderView(); });
+  document.querySelectorAll("[data-acad-view]").forEach(b => b.onclick = () => openAcademyReview(b.dataset.acadView));
+  document.querySelectorAll("[data-acad-ok]").forEach(b => b.onclick = () => openAcademyReview(b.dataset.acadOk, "approve"));
+  document.querySelectorAll("[data-acad-no]").forEach(b => b.onclick = () => openAcademyReview(b.dataset.acadNo, "reject"));
+}
+
+const acadShot = (label, url) => `<div class="qa-item"><div class="q">${label}</div>
+  <div class="a"><a class="link-grad" href="${esc(url || "#")}" target="_blank" rel="noopener noreferrer">Открыть скриншот ↗</a></div></div>`;
+
+function openAcademyReview(id, mode = "") {
+  const a = (S.academy || []).find(x => x.id === id);
+  if (!a) return;
+  const accept = mode === "approve", reject = mode === "reject";
+  const title = accept ? "Одобрить заявку" : reject ? "Отклонить заявку" : "Заявка в Академию";
+  openModal(`
+    <h3>${title}</h3>
+    <div class="modal-sub">${esc(a.nick)} · ${esc(a.age ?? "?")} лет · LVL ${esc(a.level ?? "?")} · ${acadDay(a.createdAt)} ${acadStatusChip(a.status)}</div>
+    <div class="qa">
+      <div class="qa-item"><div class="q">Связь (VK / Discord)</div><div class="a" style="word-break:break-word">${esc(a.contact || "—")}</div></div>
+      ${acadShot("Статистика / паспорт (/pass + /time)", a.statShot)}
+      ${acadShot("Лицензии (/licenses + /time)", a.licShot)}
+      ${acadShot("Выписка из тира (/myskill + /time)", a.skillShot)}
+      <div class="qa-item"><div class="q">Почему хочет вступить в LSPD</div><div class="a">${esc(a.about || "—")}</div></div>
+    </div>
+    ${(accept || reject) ? `<div class="review-box" style="margin-top:14px">
+        <label class="field"><span>Комментарий ${reject ? "(обязателен при отклонении)" : "(необязательно)"}</span>
+        <textarea id="acadComment" placeholder="Комментарий кандидату…">${esc(a.comment || "")}</textarea></label>
+      </div>`
+      : (a.comment ? `<div class="review-box" style="margin-top:14px">
+        <label class="field"><span>Комментарий проверяющего (${esc(a.reviewedBy || "—")})</span><textarea disabled>${esc(a.comment)}</textarea></label></div>` : "")}
+    <div class="modal-actions">
+      <button class="btn btn-ghost" data-close>Закрыть</button>
+      ${(accept || reject) ? `<button class="btn ${reject ? "btn-bad" : "btn-ok"}" id="acadDo">${reject ? "Отклонить" : "Одобрить"}</button>` : ""}
+    </div>`);
+
+  const doBtn = document.getElementById("acadDo");
+  if (!doBtn) return;
+  doBtn.onclick = async () => {
+    const comment = document.getElementById("acadComment").value.trim();
+    if (reject && !comment) { toast("Укажите причину отклонения", "bad"); return; }
+    doBtn.disabled = true;
+    doBtn.textContent = "⏳ Сохранение...";
+    try {
+      await dbCall({ op: "academyReview", id: a.id, approve: accept, comment });
+      S.academy = await dbCall({ op: "academyList" });
+      closeModal();
+      toast(reject ? "Заявка отклонена" : "Заявка одобрена ✅", reject ? "bad" : "ok");
+      if (S.view === "academy") renderView();
+    } catch (ex) {
+      doBtn.disabled = false;
+      doBtn.textContent = reject ? "Отклонить" : "Одобрить";
+      toast(authErrorRu(ex), "bad");
+    }
+  };
 }
 
 /* ---------- Выплаты и баланс ---------- */

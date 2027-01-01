@@ -235,6 +235,11 @@ td .sub{display:block;font-size:11.5px;color:var(--muted)}
 .empty{padding:40px;text-align:center;color:var(--muted)}
 .divider{height:1px;background:var(--stroke);border:none;margin:4px 0}
 .hint{font-size:12.5px;color:var(--muted)}
+/* Ссылки внутри стекла (используются и кабинетом /ptd, и главной) */
+.brand-link{text-decoration:none;color:inherit}
+.brand-link:hover .brand-text{color:#bfdbfe}
+.link-grad{color:#93c5fd;text-decoration:none;font-weight:600;border-bottom:1px dashed rgba(147,197,253,.45)}
+.link-grad:hover{color:#bfdbfe;border-bottom-color:#bfdbfe}
 
 /* ---------- Модальные окна ---------- */
 .modal-overlay{
