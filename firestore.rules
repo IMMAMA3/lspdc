@@ -47,27 +47,29 @@ service cloud.firestore {
       allow read, write: if request.auth != null && request.auth.uid == anonUid;
     }
 
-    // Пользователи и доступы
+    // Пользователи и доступы.
+    // Все операции идут через шлюз /api/db: он проверяет должность (position) и
+    // матрицу прав rbac/roles (can_manage_staff, субординацию по уровню, запрет
+    // менять себя и разработчика). Правила дополнительно защищают DEV-аккаунт:
+    // его нельзя создать/изменить/удалить без роли Developer, а первый разработчик
+    // регистрируется самообслуживанием до маркера setup/status.
     match /users/{uid} {
-      allow read: if request.auth != null;
-      // Создание аккаунтов: разработчик — любых; руководство с доступом
-      // 'create_instructors' — только инструкторов и руководство; самый первый
-      // аккаунт (разработчик) — саморегистрация до маркера setup.
-      allow create: if isDev()
-        || (has('create_instructors')
-            && myRole() != 'instructor'
-            && request.resource.data.get('role', '') in ['instructor', 'chief'])
-        || (request.auth.uid == uid
-            && myUserId() == ''
-            && !exists(/databases/$(database)/documents/users/$(request.auth.uid))
-            && !exists(/databases/$(database)/documents/setup/status)
-            && request.resource.data.get('role', '') == 'developer');
-      allow update: if isDev();
-      allow delete: if isDev()
-        || (has('create_instructors')
-            && myRole() != 'instructor'
-            && uid != myUserId()
-            && resource.data.get('role', '') != 'developer');
+      allow read: if authOk();
+      allow create: if authOk() && (
+        isDev()
+        || (request.resource.data.get('role', '') != 'developer'
+            && (request.auth.uid == uid
+                ? (myUserId() == ''
+                   && !exists(/databases/$(database)/documents/users/$(request.auth.uid))
+                   && !exists(/databases/$(database)/documents/setup/status))
+                : true))
+      );
+      allow update: if authOk() && (
+        isDev()
+        || (resource.data.get('role', '') != 'developer'
+            && request.resource.data.get('role', '') != 'developer')
+      );
+      allow delete: if authOk() && (isDev() || resource.data.get('role', '') != 'developer');
     }
 
     // Маркер «разработчик уже зарегистрирован» — закрывает публичную регистрацию
@@ -140,6 +142,20 @@ service cloud.firestore {
     // Техническая коллекция rate limit (хэш IP+браузер → время последней заявки)
     match /academy_rl/{id} {
       allow read, write: if request.auth != null;
+    }
+
+    // Динамическая форма Академии (конструктор в /ptd, вкладка «Форма Академии»).
+    // Читает публичная главная через шлюз (анонимная сессия), пишет руководство
+    // с правом can_edit_academy_form — проверка в api/db.js (opAcademyFormSave).
+    match /academy_form/{doc} {
+      allow read, write: if authOk();
+    }
+
+    // Матрица прав должностей (вкладка «Права должностей»).
+    // Читают все сотрудники (нужна для скрытия вкладок), пишет только Developer —
+    // проверка в api/db.js (opRbacSave). Разработчик всегда имеет full_access.
+    match /rbac/{doc} {
+      allow read, write: if authOk();
     }
   }
 }

@@ -110,6 +110,9 @@ const S = {
   ptd: { rows: [], status: "idle", error: null, loadedAt: 0, q: "", rankSel: "" }, // состав PTD (кэш Google Таблицы)
   logs: { rows: [], status: "idle", error: null, loadedAt: 0, page: 1, q: "", typeSel: "" }, // живой журнал LSPD
   view: "dash", inApp: false,
+  matrix: null,   // матрица прав должностей (rbac/roles.matrix)
+  acForm: null,   // форма Академии для конструктора (academy_form/current)
+  rbac: null,     // метаданные RBAC от сервера (positions/perms)
 };
 
 const uid = () => (crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).slice(2) + Date.now().toString(36));
@@ -117,10 +120,100 @@ const fmt = ts => ts ? new Date(ts).toLocaleString("ru-RU", { day: "2-digit", mo
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const fmtMoney = n => (n < 0 ? "−" : "") + Math.abs(n || 0).toLocaleString("ru-RU") + " $";
 
-const can = p => !!(S.profile && (S.profile.role === "developer" || S.profile.perms?.[p]));
-const isDev = () => S.profile?.role === "developer";
+/* ---------- Должности PTD и права (матрица из БД: rbac/roles) ---------- */
+const POSITIONS = {
+  student:           { level: 1,  title: "Student of PTD" },
+  officer:           { level: 2,  title: "Officer of PTD" },
+  instructor:        { level: 3,  title: "Instructor of PTD" },
+  dc:                { level: 4,  title: "D.C. of PTD" },
+  commander:         { level: 5,  title: "Commander of PTD" },
+  assistant_curator: { level: 6,  title: "Assist. Curator of PTD" },
+  curator:           { level: 7,  title: "Curator of PTD" },
+  developer:         { level: 99, title: "Developer" },
+};
+const PERM_LIST = [
+  ["can_submit_reports", "Сдача отчётов инструктора"],
+  ["can_view_own_reports", "Просмотр своих отчётов"],
+  ["can_view_all_reports", "Просмотр всех отчётов отдела"],
+  ["can_review_reports", "Одобрение / отклонение отчётов"],
+  ["can_view_academy_apps", "Просмотр заявок в Полицейскую Академию"],
+  ["can_review_academy_apps", "Одобрение / отклонение заявок в Академию"],
+  ["can_edit_academy_form", "Настройка формы Академии и открытие/закрытие набора"],
+  ["can_view_logs", "Просмотр живых логов LSPD"],
+  ["can_manage_staff", "Управление составом (должности ниже своей)"],
+  ["can_issue_sanctions", "Выдача выговоров / санкций"],
+];
+const PERM_KEYS = PERM_LIST.map(p => p[0]);
+const DEFAULT_MATRIX = {
+  student:           ["can_submit_reports", "can_view_own_reports"],
+  officer:           ["can_submit_reports", "can_view_own_reports"],
+  instructor:        ["can_submit_reports", "can_view_own_reports"],
+  dc:                ["can_submit_reports", "can_view_own_reports", "can_view_all_reports",
+                      "can_review_reports", "can_view_academy_apps", "can_review_academy_apps",
+                      "can_view_logs"],
+  commander:         PERM_KEYS.slice(0, 9),
+  assistant_curator: PERM_KEYS.slice(0, 9),
+  curator:           PERM_KEYS.slice(0),
+};
+const LEGACY_TO_PERM = {
+  approve: ["can_review_reports", "can_view_all_reports", "can_view_academy_apps", "can_review_academy_apps"],
+  edit_reports: ["can_view_all_reports"],
+  create_instructors: ["can_manage_staff"],
+  build_forms: ["can_edit_academy_form"],
+};
+const normMatrix = m => {
+  const src = m && typeof m === "object" ? m : {};
+  const out = {};
+  for (const k of Object.keys(POSITIONS)) {
+    if (k === "developer") continue;
+    const list = Array.isArray(src[k]) ? src[k] : (DEFAULT_MATRIX[k] || []);
+    out[k] = PERM_KEYS.filter(p => list.includes(p));
+  }
+  return out;
+};
+const positionOf = p => {
+  if (!p) return "";
+  const k = String(p.position || "");
+  if (POSITIONS[k]) return k;
+  if (p.role === "developer") return "developer";
+  if (p.role === "chief") return "commander";
+  if (p.role === "instructor") return "instructor";
+  return p?.perms?.approve ? "commander" : "instructor";
+};
+const posLevel = (p = S.profile) => POSITIONS[positionOf(p)]?.level || 0;
+const posTitle = p => POSITIONS[positionOf(p)]?.title || String(p?.rank || "—");
+const permSet = (p = S.profile) => {
+  const set = new Set();
+  const pos = positionOf(p);
+  if (!pos) return set;
+  if (pos === "developer") { PERM_KEYS.forEach(k => set.add(k)); return set; }
+  const m = normMatrix(S.matrix);
+  (m[pos] || []).forEach(k => set.add(k));
+  const legacy = p?.perms || {};
+  for (const [oldKey, mapped] of Object.entries(LEGACY_TO_PERM)) {
+    if (legacy[oldKey] === true) mapped.forEach(k => set.add(k));
+  }
+  return set;
+};
+const can = perm => !!S.profile && permSet().has(perm);
+/* Старые персональные доступы (выплаты, конструктор отчётов, аккаунты) */
+const legacyCan = name => !!S.profile && (positionOf(S.profile) === "developer" || S.profile.perms?.[name] === true);
+const isDev = () => positionOf(S.profile) === "developer";
 const myId = () => S.profile?.id;
-const isInst = () => S.profile?.role === "instructor";
+/* «Младший» состав (Student…Instructor) — не управляет чужими отчётами */
+const isInst = () => posLevel() < 4;
+const canManagePos = u => {
+  if (!u || u.id === myId()) return false;
+  if (isDev()) return true;
+  if (!can("can_manage_staff")) return false;
+  if (positionOf(u) === "developer") return false;
+  return posLevel(u) < posLevel();
+};
+const posBadge = u => {
+  const pos = positionOf(u);
+  const cls = pos === "developer" ? "pos-dev" : "pos-" + (POSITIONS[pos]?.level || 1);
+  return `<span class="chip pos ${cls}">${esc(pos === "developer" ? "🛠 Developer" : (POSITIONS[pos]?.title || u.rank || "—"))}</span>`;
+};
 const examField = () => (S.form?.fields || []).find(f => f.type === "radio") || null;
 const balanceOf = id => S.balances[id] || 0;
 
@@ -202,6 +295,7 @@ function initAuth() {
       localStorage.setItem(SESSION_KEY, profile.id);
       S.sessionId = profile.id;
       S.profile = profile;
+      S.matrix = profile.matrix || S.matrix; // сервер уже прислал актуальную матрицу
       toast(`Добро пожаловать, ${profile.name}!`, "ok");
       enterApp();
       startPolling();
@@ -285,13 +379,15 @@ function enterApp() {
   }
   // Шапка профиля — точечно, БЕЗ перерисовки вью (иначе фоновый опрос сбрасывал формы)
   document.getElementById("uiUserName").textContent = S.profile.name;
-  document.getElementById("uiUserRole").textContent = S.profile.rank;
+  document.getElementById("uiUserRole").textContent = posTitle(S.profile);
   document.getElementById("uiUserAvatar").textContent = S.profile.name.trim().charAt(0).toUpperCase();
   if (!appRendered) {
     appRendered = true; // полный рендер интерфейса — один раз за вход
     renderNav();
     renderView();
     refetchReports(); // загрузка отчётов под новые права (профиль уже известен)
+    // Матрица прав из БД: после ответа уточняем набор вкладок и перерисовываем
+    loadRbac().then(() => { renderNav(); safeRenderView(); });
   }
   hideBootOverlay(); // данные загружены — снимаем оверлей и открываем готовый дашборд
 }
@@ -306,7 +402,7 @@ const editingGuard = () => {
   return false;
 };
 // Экраны с формами: полный рендер запрещён всегда (только точечные обновления списков)
-const isFormView = () => ["fill", "users", "builder", "payroll"].includes(S.view);
+const isFormView = () => ["fill", "users", "builder", "payroll", "academy_form", "rbac"].includes(S.view);
 // Перерисовать вью, только если это не собьёт ввод пользователя
 const safeRenderView = () => {
   if (!S.inApp || isFormView() || editingGuard()) return;
@@ -344,7 +440,7 @@ const applyUsers = users => {
       S.profile = me;
       if (document.getElementById("uiUserName").textContent !== me.name) {
         document.getElementById("uiUserName").textContent = me.name;
-        document.getElementById("uiUserRole").textContent = me.rank;
+        document.getElementById("uiUserRole").textContent = posTitle(me);
         document.getElementById("uiUserAvatar").textContent = me.name.trim().charAt(0).toUpperCase();
       }
       if (S.view === "users") updateUsersTable(); // фоновый список сотрудников справа
@@ -401,7 +497,7 @@ async function pollNow() {
     }
     await applyMeta();
     // Заявки в Академию подтягиваем только тем, кому доступна вкладка
-    if (can("approve")) {
+    if (can("can_view_academy_apps")) {
       try { S.academy = await dbCall({ op: "academyList" }); } catch (e) { console.error("Заявки Академии:", e?.message || e); }
     }
     if (S.view === "users") updateUsersTable(); // фоновый список справа, форму не трогаем
@@ -452,7 +548,7 @@ const PTD_BASE = (() => {
   const i = p.indexOf("/ptd");
   return i >= 0 ? p.slice(0, i) + "/ptd" : "/ptd";
 })();
-const VIEWS_URL = ["dash", "reports", "fill", "payroll", "staff", "logs", "cadets", "builder", "users", "academy"];
+const VIEWS_URL = ["dash", "reports", "fill", "payroll", "staff", "logs", "cadets", "builder", "users", "academy", "academy_form", "rbac"];
 
 function viewFromUrl() {
   const p = String(location.pathname || "");
@@ -478,19 +574,30 @@ window.addEventListener("popstate", () => {
   renderView();
 });
 
-/* ---------- Навигация ---------- */
+/* ---------- Навигация (вкладки скрываются по матрице прав) ---------- */
 function navTabs() {
   const tabs = [{ id: "dash", label: "📊 Обзор" }];
-  tabs.push({ id: "reports", label: "🗂 Отчёты" });
-  tabs.push({ id: "fill", label: "📝 Отправить" });
-  tabs.push({ id: "payroll", label: "💰 Выплаты" });
+  if (can("can_view_own_reports") || can("can_view_all_reports"))
+    tabs.push({ id: "reports", label: "🗂 Отчёты" });
+  if (can("can_submit_reports"))
+    tabs.push({ id: "fill", label: "📝 Отправить" });
+  if (legacyCan("manage_balance") || legacyCan("set_payouts"))
+    tabs.push({ id: "payroll", label: "💰 Выплаты" });
   tabs.push({ id: "staff", label: "🛡 Состав PTD" });
-  tabs.push({ id: "logs", label: "📜 Логи LSPD" });
-  if (can("approve")) tabs.push({ id: "academy", label: "🎓 Заявки в Академию" });
-  if (can("approve")) tabs.push({ id: "cadets", label: "🎓 Кадеты" });
-  if (can("build_forms")) tabs.push({ id: "builder", label: "🧩 Конструктор" });
-  // Панель доступов недоступна роли «инструктор», даже если галочка была выдана
-  if (can("create_instructors") && !isInst()) tabs.push({ id: "users", label: "👥 Пользователи" });
+  if (can("can_view_logs"))
+    tabs.push({ id: "logs", label: "📜 Логи LSPD" });
+  if (can("can_view_academy_apps"))
+    tabs.push({ id: "academy", label: "🎓 Заявки в Академию" });
+  if (can("can_view_all_reports"))
+    tabs.push({ id: "cadets", label: "🧑‍🎓 Кадеты" });
+  if (can("can_edit_academy_form"))
+    tabs.push({ id: "academy_form", label: "🧾 Форма Академии" });
+  if (legacyCan("build_forms"))
+    tabs.push({ id: "builder", label: "🧩 Конструктор" });
+  if (isDev() || legacyCan("create_instructors") || can("can_manage_staff"))
+    tabs.push({ id: "users", label: "👥 Состав и доступы" });
+  if (isDev())
+    tabs.push({ id: "rbac", label: "🔐 Права должностей" });
   return tabs;
 }
 
@@ -542,6 +649,8 @@ function renderView() {
   if (S.view === "builder")  { v.innerHTML = viewBuilder(); bindBuilder(); }
   if (S.view === "users")    { v.innerHTML = viewUsers(); bindUsers(); }
   if (S.view === "academy")  { v.innerHTML = viewAcademy(); bindAcademy(); }
+  if (S.view === "academy_form") { v.innerHTML = viewAcademyForm(); bindAcademyForm(); }
+  if (S.view === "rbac")     { v.innerHTML = viewRbac(); bindRbac(); }
 }
 /* ---------- Статусы / роутер-хелперы ---------- */
 const STATUS_RU = { pending: "На рассмотрении", approved: "Одобрен", rejected: "Отклонён" };
@@ -579,7 +688,7 @@ const isMyReport = r => {
 };
 
 const myReportList = () => {
-  if (can("approve")) return S.reports;
+  if (can("can_view_all_reports")) return S.reports;
   return S.reports.filter(isMyReport);
 };
 
@@ -623,11 +732,11 @@ function reportStats() {
 
 function viewDash() {
   const s = reportStats();
-  const scope = can("approve") ? "Все отчёты системы" : "Ваши отчёты";
+  const scope = can("can_view_all_reports") ? "Все отчёты системы" : "Ваши отчёты";
   return `
   <div class="page-head">
     <h2 class="grad-text">Привет, ${esc(S.profile.name)}! 👋</h2>
-    <span class="chip rank">${esc(S.profile.rank)}</span>
+    ${posBadge(S.profile)}
   </div>
   <div class="grid grid-3">
     <div class="glass stat"><span class="ico">🗂</span><b>${s.total}</b><span>${scope}${S.reportsLoaded ? "" : " <span class='muted' style='font-size:11px'>(по кешу)</span>"}</span></div>
@@ -642,7 +751,7 @@ function viewDash() {
     <div class="fb-toolbar">
       <button class="btn btn-primary shine" data-go="fill">Заполнить отчёт <span class="arrow">→</span></button>
       <button class="btn" data-go="reports">Смотреть отчёты</button>
-      ${can("build_forms") ? `<button class="btn" data-go="builder">🧩 Конструктор</button>` : ""}
+      ${legacyCan("build_forms") ? `<button class="btn" data-go="builder">🧩 Конструктор</button>` : ""}
     </div>
   </div>` : noForm()}`;
 }
@@ -671,8 +780,8 @@ function viewReports() {
       <td data-l="Статус">${statusChip(r.status)}</td>
       <td><div class="fb-toolbar">
         <button class="btn btn-sm" data-view-r="${r.id}">Просмотр</button>
-        ${can("edit_reports") && !(isMyReport(r) && isInst()) ? `<button class="btn btn-sm" data-edit-r="${r.id}">✏️</button>` : ""}
-        ${can("approve") && r.status === "pending" && !(isMyReport(r) && isInst()) ? `
+        ${legacyCan("edit_reports") && !(isMyReport(r) && isInst()) ? `<button class="btn btn-sm" data-edit-r="${r.id}">✏️</button>` : ""}
+        ${can("can_review_reports") && r.status === "pending" && !(isMyReport(r) && isInst()) ? `
           <button class="btn btn-sm btn-ok" data-approve-r="${r.id}">Одобрить</button>
           <button class="btn btn-sm btn-bad" data-reject-r="${r.id}">Отклонить</button>` : ""}
       </div></td>
@@ -683,7 +792,7 @@ function viewReports() {
     .map(([k, l]) => `<button class="tab ${filter === k ? "active" : ""}" data-f="${k}">${l}</button>`).join("");
 
   return `
-  <div class="page-head"><h2 class="grad-text">${can("approve") ? "Все отчёты" : "Мои отчёты"}</h2></div>
+  <div class="page-head"><h2 class="grad-text">${can("can_view_all_reports") ? "Все отчёты" : "Мои отчёты"}</h2></div>
   <div class="tabs" style="justify-content:flex-start">${filters}</div>
   <div class="glass table-wrap cardify">
     ${filtered.length ? `<table>
@@ -726,6 +835,9 @@ function collectAnswers(scopeEl, fields) {
 
 /* ---------- Отправить отчёт ---------- */
 function viewFill() {
+  if (!can("can_submit_reports"))
+    return `<div class="page-head"><h2 class="grad-text">Отправить отчёт</h2></div>
+      <div class="glass empty">У вашей должности нет права «Сдача отчётов инструктора» (can_submit_reports).</div>`;
   if (!S.form) return `<div class="page-head"><h2 class="grad-text">Отправить отчёт</h2></div>` + noForm();
   const f = S.form;
   return `
@@ -802,8 +914,8 @@ function openReview(id, editMode, approveMode = false, rejectMode = false) {
     return;
   }
   const inst = S.users.find(u => u.id === r.instructorId);
-  const editable = editMode && can("edit_reports");
-  const review = (approveMode || rejectMode) && can("approve");
+  const editable = editMode && legacyCan("edit_reports");
+  const review = (approveMode || rejectMode) && can("can_review_reports");
 
   const qa = S.form.fields.map(f => {
     const v = r.answers?.[f.id] ?? "";
@@ -964,32 +1076,40 @@ function bindBuilder() {
     if (act === "optdel") el.onclick = () => { fl.options.splice(+el.dataset.oi, 1); rerender(); };
   });
 }
-/* ---------- Панель пользователей (выдача доступов) ---------- */
+/* ---------- Пользователи, должности и доступы ---------- */
+const posOptionsHtml = includeDev => Object.entries(POSITIONS)
+  .filter(([k]) => includeDev || k !== "developer")
+  .map(([k, v]) => `<option value="${k}">${esc(v.title)} · ур. ${v.level}</option>`)
+  .join("");
+
 function viewUsers() {
+  const myLvl = posLevel();
+  // Создавать можно только должности строго ниже своей (Developer — любые)
+  const creatable = Object.entries(POSITIONS)
+    .filter(([k, v]) => isDev() || (k !== "developer" && v.level < myLvl))
+    .map(([k, v]) => `<option value="${k}" ${k === "student" ? "selected" : ""}>${esc(v.title)} · ур. ${v.level}</option>`)
+    .join("");
+  const canCreate = isDev() || legacyCan("create_instructors") || can("can_manage_staff");
   return `
-  <div class="page-head"><h2 class="grad-text">👥 Пользователи и доступы</h2></div>
+  <div class="page-head"><h2 class="grad-text">👥 Состав и доступы</h2>
+    ${posBadge(S.profile)}
+  </div>
   <div class="grid grid-2" style="align-items:start">
-    <form class="glass card" id="userForm" style="display:grid;gap:14px">
+    ${canCreate ? `<form class="glass card" id="userForm" style="display:grid;gap:14px">
       <b>Создать аккаунт</b>
       <label class="field"><span>Логин</span><input id="uEmail" type="text" placeholder="ivanov" required></label>
       <label class="field"><span>Пароль (мин. 6 символов)</span><input id="uPass" type="text" placeholder="••••••" required></label>
       <div class="grid grid-2">
         <label class="field"><span>Имя (IC)</span><input id="uName" placeholder="Иван Петров" required></label>
-        <label class="field"><span>Звание</span><input id="uRank" placeholder="Instructor" value="Instructor" required></label>
+        <label class="field"><span>Должность</span><select id="uPosition">${creatable}</select></label>
       </div>
-      ${isDev() ? `<label class="field"><span>Роль</span>
-        <select id="uRole">
-          <option value="instructor">Инструктор</option>
-          <option value="chief">Руководство (звание выше инструктора)</option>
-        </select></label>` : `<input type="hidden" id="uRole" value="instructor">`}
-      <div><span style="font-size:12px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.6px">Выдать доступы</span>
+      ${isDev() ? `<div><span style="font-size:12px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.6px">Доп. доступы (legacy)</span>
         <div class="grid" style="gap:8px;margin-top:8px">
           ${PERMS.map(p => `<label class="check-row"><input type="checkbox" data-perm="${p.key}"> ${p.label}</label>`).join("")}
-        </div>
-      </div>
+        </div></div>` : ""}
       <button class="btn btn-primary btn-block shine" type="submit">Создать аккаунт <span class="arrow">→</span></button>
       <div id="userError" class="form-error" hidden></div>
-    </form>
+    </form>` : `<div class="glass card hint">Создавать аккаунты может Developer или руководитель с правом «Управление составом» (can_manage_staff).</div>`}
     <div class="glass table-wrap cardify">
       ${usersTableHtml()}
     </div>
@@ -999,32 +1119,39 @@ function viewUsers() {
 /* Разметка списка сотрудников — общая для рендера вью и фоновых обновлений */
 function usersTableHtml() {
   return `<table>
-        <thead><tr><th>Сотрудник</th><th>Логин</th><th>Доступы</th><th></th></tr></thead>
+        <thead><tr><th>Сотрудник</th><th>Логин</th><th>Должность</th><th>Действия</th></tr></thead>
         <tbody>
-          ${S.users.map(u => `<tr>
-            <td data-l="Сотрудник">${esc(u.name)}<span class="sub">${esc(u.rank)}</span></td>
+          ${S.users.map(u => {
+            const editable = canManagePos(u);
+            const extras = PERMS.filter(p => u.perms?.[p.key]).length;
+            return `<tr>
+            <td data-l="Сотрудник">${esc(u.name)}<span class="sub">${esc(u.email || "")}${extras ? ` · доп. доступов: ${extras}` : ""}</span></td>
             <td data-l="Логин"><code style="background:var(--glass-2);padding:2px 8px;border-radius:8px;font-size:12px">${esc(u.email || "—")}</code></td>
-            <td data-l="Доступы">${u.role === "developer" ? `<span class="chip rank">DEV</span>` : PERMS.filter(p => u.perms?.[p.key]).map(p => `<span class="chip rank" style="margin:2px">${esc(p.label.split(" / ")[0].split(" ")[0])}</span>`).join("") || `<span class="muted" style="font-size:12px">— нет —</span>`}</td>
-            <td>${u.id !== myId() ? `<button class="btn btn-sm btn-bad" data-del-u="${u.id}">✕</button>` : `<span class="muted" style="font-size:12px">это вы</span>`}</td>
-          </tr>`).join("")}
+            <td data-l="Должность">${posBadge(u)}${editable ? `<span class="sub" style="display:block;margin-top:6px">
+              <select data-pos-sel="${esc(u.id)}">${posOptionsHtml(isDev())}</select></span>` : ""}</td>
+            <td><div class="fb-toolbar">
+              ${editable ? `<button class="btn btn-sm" data-pos-set="${esc(u.id)}">Назначить</button>` : ""}
+              ${u.id !== myId() ? `<button class="btn btn-sm btn-bad" data-del-u="${esc(u.id)}">✕</button>` : `<span class="muted" style="font-size:12px">это вы</span>`}
+            </div></td>
+          </tr>`;
+          }).join("")}
         </tbody>
       </table>
-      <div class="hint" style="padding:12px 14px;border-top:1px solid var(--stroke)">Сотрудники с ролью «Руководство» всегда могут одобрять/отклонять отчёты. Разработчик имеет все доступы.</div>`;
+      <div class="hint" style="padding:12px 14px;border-top:1px solid var(--stroke)">Права определяет матрица «Права должностей» (вкладка Developer). Назначать можно только должности ниже своей: Curator (7) управляет всеми до Assist. Curator, Developer — любыми.</div>`;
 }
 
 function bindUsers() {
-  document.getElementById("userForm").addEventListener("submit", async e => {
+  const form = document.getElementById("userForm");
+  if (form) form.addEventListener("submit", async e => {
     e.preventDefault();
     const err = document.getElementById("userError");
     err.hidden = true;
     const login = document.getElementById("uEmail").value.trim();
     const pass = document.getElementById("uPass").value.trim();
     const name = document.getElementById("uName").value.trim();
-    const rank = document.getElementById("uRank").value.trim() || "Instructor";
-    const role = document.getElementById("uRole").value;
+    const position = document.getElementById("uPosition")?.value || "student";
     const perms = {};
     document.querySelectorAll("[data-perm]").forEach(c => { if (c.checked) perms[c.dataset.perm] = true; });
-    if (role === "chief") perms.approve = true;
     const submit = e.target.querySelector('button[type="submit"]');
     const original = submit.innerHTML;
     submit.disabled = true;
@@ -1033,16 +1160,15 @@ function bindUsers() {
       if (pass.length < 6) throw new Error("Пароль минимум 6 символов.");
       if (!login) throw new Error("Укажите логин.");
       if (S.users.some(u => (u.login || "").toLowerCase() === login.toLowerCase())) throw new Error("Такой логин уже занят.");
-      const salt = uid();
+      // Сервер сам проверяет субординацию, хэширует пароль и пишет должность/звание
       await dbCall({
         op: "set", col: "users", id: uid(),
-        data: { login, pass, name, rank, email: login, role, perms }, // пароль хэширует сервер
+        data: { login, pass, name, email: login, position, perms },
       });
       toast(`Аккаунт «${name}» создан ✅`, "ok");
-      // Мгновенно обновляем локальный список, чтобы новый аккаунт был виден без ожидания опроса
       try {
         S.users = await dbCall({ op: "list", col: "users" });
-        updateUsersTable(); // точечно: только список справа, форма и её поля не тронуты
+        updateUsersTable(); // точечно: только список справа, форма не тронута
       } catch { /* цикл опроса обновит список позже */ }
       e.target.reset();
     } catch (ex) {
@@ -1056,12 +1182,28 @@ function bindUsers() {
 
   bindUsersTable();
 }
-/* Перепривязка обработчиков фонового списка сотрудников (после точечного обновления) */
+
+/* Перепривязка обработчиков списка сотрудников (назначение должности, удаление) */
 function bindUsersTable() {
+  document.querySelectorAll("[data-pos-set]").forEach(b => b.onclick = async () => {
+    const id = b.dataset.posSet;
+    const sel = document.querySelector(`[data-pos-sel="${id}"]`);
+    const u = S.users.find(x => x.id === id);
+    if (!sel || !u) return;
+    b.disabled = true;
+    try {
+      await dbCall({ op: "assignPosition", id, position: sel.value });
+      toast(`Должность «${u.name}» обновлена ✅`, "ok");
+      S.users = await dbCall({ op: "list", col: "users" });
+      updateUsersTable();
+      loadRbac(); // освежаем права (на случай смены своей строки матрицы)
+    } catch (ex) { toast(authErrorRu(ex), "bad"); }
+    b.disabled = false;
+  });
   document.querySelectorAll("[data-del-u]").forEach(b => b.onclick = async () => {
     const u = S.users.find(x => x.id === b.dataset.delU);
     if (!u) return;
-    if (u.role === "developer") { toast("Нельзя удалить аккаунт разработчика", "bad"); return; }
+    if (positionOf(u) === "developer") { toast("Нельзя удалить аккаунт разработчика", "bad"); return; }
     try {
       await dbCall({ op: "delete", col: "users", id: u.id });
       toast(`Аккаунт «${u.name}» удалён`, "bad");
@@ -1466,14 +1608,14 @@ function viewAcademy() {
   const filters = [["pending", "На рассмотрении"], ["approved", "Одобрены"], ["rejected", "Отклонены"], ["all", "Все"]]
     .map(([k, l]) => `<button class="tab ${filter === k ? "active" : ""}" data-af="${k}">${l}${k === "all" ? "" : ` · ${cnt(k)}`}</button>`).join("");
 
+  const canReview = can("can_review_academy_apps");
   const rows = list.map(a => `<tr>
       <td data-l="Кандидат"><b>${esc(a.nick)}</b><span class="sub">${acadDay(a.createdAt)} · код ${esc(a.code || "—")}</span></td>
-      <td data-l="Возраст / LVL">${esc(a.age ?? "—")} лет<span class="sub">LVL ${esc(a.level ?? "—")}</span></td>
-      <td data-l="Связь"><span style="word-break:break-word">${esc(a.contact || "—")}</span></td>
+      <td data-l="Уровень">LVL ${esc(a.level ?? "—")}<span class="sub">полей: ${(a.formSnapshot || []).length || Object.keys(a.answers || {}).length || "—"}</span></td>
       <td data-l="Статус">${acadStatusChip(a.status)}</td>
       <td><div class="fb-toolbar">
         <button class="btn btn-sm" data-acad-view="${esc(a.id)}">Анкета</button>
-        ${a.status === "pending" ? `
+        ${canReview && a.status === "pending" ? `
           <button class="btn btn-sm btn-ok" data-acad-ok="${esc(a.id)}">Одобрить</button>
           <button class="btn btn-sm btn-bad" data-acad-no="${esc(a.id)}">Отклонить</button>` : ""}
       </div></td>
@@ -1487,10 +1629,10 @@ function viewAcademy() {
   <div class="tabs" style="justify-content:flex-start">${filters}</div>
   <div class="glass table-wrap cardify">
     ${list.length ? `<table>
-      <thead><tr><th>Кандидат</th><th>Возраст / LVL</th><th>Связь</th><th>Статус</th><th>Действия</th></tr></thead>
+      <thead><tr><th>Кандидат</th><th>Уровень</th><th>Статус</th><th>Действия</th></tr></thead>
       <tbody>${rows}</tbody></table>` : `<div class="empty">Заявок в этом статусе нет 🎓</div>`}
   </div>
-  <div class="glass card hint">Анкеты приходят с публичной главной страницы: игрок заполняет форму и скриншоты (статистика/паспорт, лицензии, тир), затем руководство одобряет или отклоняет заявку. Статус и комментарий проверяющего кандидат видит на главной странице по своему никнейму.</div>`;
+  <div class="glass card hint">Анкеты приходят с публичной главной страницы по форме из вкладки «🧾 Форма Академии». Ответы сохраняются вместе со снимком формы, поэтому читаются даже после её изменения. Статус и комментарий проверяющего кандидат видит на главной по своему никнейму.</div>`;
 }
 
 function bindAcademy() {
@@ -1503,6 +1645,28 @@ function bindAcademy() {
 const acadShot = (label, url) => `<div class="qa-item"><div class="q">${label}</div>
   <div class="a"><a class="link-grad" href="${esc(url || "#")}" target="_blank" rel="noopener noreferrer">Открыть скриншот ↗</a></div></div>`;
 
+/* Ответы кандидата по снимку формы заявки; для старых заявок — прежний формат */
+function academyQaHtml(a) {
+  const snap = Array.isArray(a.formSnapshot) && a.formSnapshot.length ? a.formSnapshot : null;
+  if (snap) {
+    return snap.map(f => {
+      const raw = a.answers?.[f.id];
+      const shown = Array.isArray(raw) ? raw.join(", ") : String(raw ?? "");
+      if (f.type === "screenshot")
+        return `<div class="qa-item"><div class="q">${esc(f.label)}</div><div class="a">
+          ${shown ? `<a class="link-grad" href="${esc(shown)}" target="_blank" rel="noopener noreferrer">Открыть скриншот ↗</a>` : "—"}</div></div>`;
+      return `<div class="qa-item"><div class="q">${esc(f.label)}</div><div class="a">${esc(shown || "—")}</div></div>`;
+    }).join("");
+  }
+  return `
+    <div class="qa-item"><div class="q">Возраст (OOC)</div><div class="a">${esc(a.age ?? "—")}</div></div>
+    ${acadShot("Статистика / паспорт (/pass + /time)", a.statShot)}
+    ${acadShot("Лицензии (/licenses + /time)", a.licShot)}
+    ${acadShot("Выписка из тира (/myskill + /time)", a.skillShot)}
+    <div class="qa-item"><div class="q">Связь (VK / Discord)</div><div class="a" style="word-break:break-word">${esc(a.contact || "—")}</div></div>
+    <div class="qa-item"><div class="q">Почему хочет вступить в LSPD</div><div class="a">${esc(a.about || "—")}</div></div>`;
+}
+
 function openAcademyReview(id, mode = "") {
   const a = (S.academy || []).find(x => x.id === id);
   if (!a) return;
@@ -1510,14 +1674,8 @@ function openAcademyReview(id, mode = "") {
   const title = accept ? "Одобрить заявку" : reject ? "Отклонить заявку" : "Заявка в Академию";
   openModal(`
     <h3>${title}</h3>
-    <div class="modal-sub">${esc(a.nick)} · ${esc(a.age ?? "?")} лет · LVL ${esc(a.level ?? "?")} · ${acadDay(a.createdAt)} ${acadStatusChip(a.status)}</div>
-    <div class="qa">
-      <div class="qa-item"><div class="q">Связь (VK / Discord)</div><div class="a" style="word-break:break-word">${esc(a.contact || "—")}</div></div>
-      ${acadShot("Статистика / паспорт (/pass + /time)", a.statShot)}
-      ${acadShot("Лицензии (/licenses + /time)", a.licShot)}
-      ${acadShot("Выписка из тира (/myskill + /time)", a.skillShot)}
-      <div class="qa-item"><div class="q">Почему хочет вступить в LSPD</div><div class="a">${esc(a.about || "—")}</div></div>
-    </div>
+    <div class="modal-sub">${esc(a.nick)} · LVL ${esc(a.level ?? "?")} · ${acadDay(a.createdAt)} ${acadStatusChip(a.status)}</div>
+    <div class="qa">${academyQaHtml(a)}</div>
     ${(accept || reject) ? `<div class="review-box" style="margin-top:14px">
         <label class="field"><span>Комментарий ${reject ? "(обязателен при отклонении)" : "(необязательно)"}</span>
         <textarea id="acadComment" placeholder="Комментарий кандидату…">${esc(a.comment || "")}</textarea></label>
@@ -1550,10 +1708,233 @@ function openAcademyReview(id, mode = "") {
   };
 }
 
+/* ============================================================
+   Вкладка «Настройка формы Академии» (право can_edit_academy_form)
+   ============================================================ */
+let acDraft = null; // черновик формы
+const AC_TYPES = [["text", "Текст"], ["number", "Число"], ["screenshot", "Ссылка на скриншот"], ["select", "Выбор из списка"]];
+
+async function ensureAcForm(force = false) {
+  if (S.acForm && !force) return S.acForm;
+  try {
+    const res = await dbCall({ op: "academyFormGet" });
+    S.acForm = res?.form || null;
+  } catch (ex) { console.error("Форма Академии:", ex?.code || ex?.message || ex); }
+  return S.acForm;
+}
+
+function acFieldCard(f, i, total) {
+  const sys = f.system === "nick" || f.system === "level";
+  return `<div class="glass fb-field" data-fi="${i}">
+    <div class="fb-head">
+      <input type="text" data-act="label" value="${esc(f.label)}" placeholder="Название вопроса">
+      <select data-act="type" ${sys ? "disabled" : ""}>
+        ${AC_TYPES.map(([v, l]) => `<option value="${v}" ${f.type === v ? "selected" : ""}>${l}</option>`).join("")}
+      </select>
+      <label class="check-row"><input type="checkbox" data-act="req" ${f.required ? "checked" : ""}> Обязательный</label>
+      <div class="fb-row">
+        <button class="btn btn-ghost" type="button" data-act="up" ${i === 0 ? "disabled" : ""}>↑</button>
+        <button class="btn btn-ghost" type="button" data-act="down" ${i === total - 1 ? "disabled" : ""}>↓</button>
+        ${sys ? "" : `<button class="btn btn-bad" type="button" data-act="del">✕</button>`}
+      </div>
+    </div>
+    <label class="field" style="margin:0"><span>Подсказка (placeholder)</span>
+      <input type="text" data-act="ph" value="${esc(f.placeholder || "")}" placeholder="https://imgur.com/…">
+    </label>
+    ${f.type === "select" ? `<div class="grid" style="gap:8px">
+      ${(f.options || []).map((o, oi) => `<div class="opt-row">
+        <span>○</span>
+        <input type="text" data-act="opt" data-oi="${oi}" value="${esc(o)}" placeholder="Вариант ${oi + 1}">
+        <button class="btn btn-bad" type="button" data-act="optdel" data-oi="${oi}">✕</button>
+      </div>`).join("")}
+      <button class="btn optadd" type="button" data-act="optadd">＋ Вариант</button>
+    </div>` : ""}
+    ${sys ? `<span class="hint">Системное поле (${f.system === "nick" ? "никнейм" : "уровень"}) — удалить нельзя: по никнейму работают проверка статуса и блокировка дублей.</span>` : ""}
+  </div>`;
+}
+
+let acFormLoading = false;
+function viewAcademyForm() {
+  if (!S.acForm) {
+    if (!acFormLoading) {
+      acFormLoading = true;
+      ensureAcForm().then(() => { acFormLoading = false; if (S.view === "academy_form") renderView(); });
+    }
+    return `<div class="page-head"><h2 class="grad-text">🧾 Форма Академии</h2></div><div class="glass empty">Загрузка формы…</div>`;
+  }
+  if (!acDraft) acDraft = JSON.parse(JSON.stringify(S.acForm));
+  const f = acDraft;
+  const open = f.open !== false;
+  return `
+  <div class="page-head">
+    <h2 class="grad-text">🧾 Настройка формы Академии</h2>
+    <div class="fb-toolbar">
+      <label class="check-row" style="gap:8px"><input type="checkbox" id="afOpen" ${open ? "checked" : ""}>
+        Набор в академию: <b style="color:${open ? "var(--ok)" : "var(--bad)"}">${open ? "Открыт" : "Закрыт"}</b></label>
+      <button class="btn btn-ghost" id="afReload" type="button">Сбросить</button>
+      <button class="btn btn-primary shine" id="afSave" type="button">Сохранить форму</button>
+    </div>
+  </div>
+  <div class="glass card" style="display:grid;gap:12px">
+    <label class="field"><span>Заголовок формы</span><input id="acfTitle" value="${esc(f.title || "")}"></label>
+    <label class="field"><span>Описание</span><textarea id="acfDesc" style="min-height:60px">${esc(f.description || "")}</textarea></label>
+    <div class="hint">Изменения сразу появятся на главной странице. Ответы кандидатов сохраняются вместе со снимком формы и не теряются при её правках.</div>
+  </div>
+  <div class="grid">${f.fields.map((fl, i) => acFieldCard(fl, i, f.fields.length)).join("")}</div>
+  <div class="glass card">
+    <b style="display:block;margin-bottom:10px">Добавить поле:</b>
+    <div class="fb-toolbar">
+      ${AC_TYPES.map(([v, l]) => `<button class="btn btn-sm" type="button" data-addf="${v}">＋ ${l}</button>`).join("")}
+    </div>
+  </div>`;
+}
+
+function bindAcademyForm() {
+  if (!S.acForm) return;
+  if (!acDraft) acDraft = JSON.parse(JSON.stringify(S.acForm));
+  const rerender = () => { renderNav(); renderView(); };
+  const t = document.getElementById("acfTitle");
+  const d = document.getElementById("acfDesc");
+  if (t) t.oninput = e => acDraft.title = e.target.value;
+  if (d) d.oninput = e => acDraft.description = e.target.value;
+  const openCb = document.getElementById("afOpen");
+  if (openCb) openCb.onchange = e => { acDraft.open = e.target.checked; rerender(); };
+  document.getElementById("afReload").onclick = () => { acDraft = null; rerender(); };
+  document.getElementById("afSave").onclick = async () => {
+    const btn = document.getElementById("afSave");
+    btn.disabled = true;
+    btn.textContent = "⏳ Сохранение...";
+    try {
+      const res = await dbCall({ op: "academyFormSave", form: acDraft });
+      S.acForm = res.form;
+      acDraft = null;
+      toast("Форма Академии сохранена — она уже на главной ✅", "ok");
+      renderView();
+    } catch (ex) { toast(authErrorRu(ex), "bad"); }
+    btn.disabled = false;
+    btn.textContent = "Сохранить форму";
+  };
+  document.querySelectorAll("[data-addf]").forEach(b => b.onclick = () => {
+    const type = b.dataset.addf;
+    acDraft.fields.push({
+      id: "f_" + (crypto.randomUUID ? crypto.randomUUID().replace(/-/g, "").slice(0, 10) : String(Date.now()).slice(-10)),
+      label: "Новый вопрос", placeholder: "", type, required: false,
+      options: type === "select" ? ["Вариант 1", "Вариант 2"] : [],
+    });
+    rerender();
+  });
+  document.querySelectorAll("#views .fb-field [data-act]").forEach(el => {
+    const i = +el.closest(".fb-field").dataset.fi;
+    const fl = acDraft.fields[i];
+    if (!fl) return;
+    const act = el.dataset.act;
+    if (act === "label") el.oninput = e => fl.label = e.target.value;
+    if (act === "ph") el.oninput = e => fl.placeholder = e.target.value;
+    if (act === "req") el.onchange = e => fl.required = e.target.checked;
+    if (act === "type") el.onchange = e => {
+      fl.type = e.target.value;
+      if (fl.type === "select" && !(fl.options || []).length) fl.options = ["Вариант 1", "Вариант 2"];
+      if (fl.type !== "select") fl.options = [];
+      rerender();
+    };
+    if (act === "up") el.onclick = () => { [acDraft.fields[i - 1], acDraft.fields[i]] = [acDraft.fields[i], acDraft.fields[i - 1]]; rerender(); };
+    if (act === "down") el.onclick = () => { [acDraft.fields[i + 1], acDraft.fields[i]] = [acDraft.fields[i], acDraft.fields[i + 1]]; rerender(); };
+    if (act === "del") el.onclick = () => { acDraft.fields.splice(i, 1); rerender(); };
+    if (act === "opt") el.oninput = e => fl.options[+el.dataset.oi] = e.target.value;
+    if (act === "optadd") el.onclick = () => { fl.options.push("Вариант " + (fl.options.length + 1)); rerender(); };
+    if (act === "optdel") el.onclick = () => { fl.options.splice(+el.dataset.oi, 1); rerender(); };
+  });
+}
+
+/* ============================================================
+   Вкладка «Права должностей» — матрица (только Developer)
+   ============================================================ */
+let rbacDraft = null;
+
+async function loadRbac() {
+  try {
+    const r = await dbCall({ op: "rbacGet" });
+    if (r?.matrix) S.matrix = r.matrix;
+    if (Array.isArray(r?.positions)) S.rbac = { positions: r.positions, perms: r.perms || [] };
+  } catch (e) { console.error("RBAC:", e?.code || e?.message || e); }
+  return S.matrix;
+}
+
+function viewRbac() {
+  if (!isDev())
+    return `<div class="page-head"><h2 class="grad-text">🔐 Права должностей</h2></div>
+      <div class="glass empty">Раздел доступен только Developer.</div>`;
+  if (!rbacDraft) rbacDraft = normMatrix(S.matrix);
+  const heads = Object.keys(POSITIONS).filter(k => k !== "developer");
+  const rows = PERM_LIST.map(([key, label]) => `<tr>
+      <td data-l="Право"><b>${esc(label)}</b><span class="sub">${key}</span></td>
+      ${heads.map(pos => `<td style="text-align:center"><input type="checkbox" data-mx="${pos}" data-mperm="${key}" ${rbacDraft[pos].includes(key) ? "checked" : ""}></td>`).join("")}
+    </tr>`).join("");
+  return `
+  <div class="page-head">
+    <h2 class="grad-text">🔐 Матрица прав должностей</h2>
+    <div class="fb-toolbar">
+      <button class="btn btn-ghost" id="mxReload" type="button">Сбросить</button>
+      <button class="btn btn-primary shine" id="mxSave" type="button">Сохранить матрицу</button>
+      <button class="btn" id="mxMigrate" type="button" title="Проставить должность существующим аккаунтам">Мигрировать аккаунты</button>
+    </div>
+  </div>
+  <div class="glass table-wrap matrix-wrap">
+    <table class="matrix">
+      <thead><tr><th>Право</th>${heads.map(k => `<th style="text-align:center">${esc(POSITIONS[k].title.replace(" of PTD", ""))}<span class="sub">ур. ${POSITIONS[k].level}</span></th>`).join("")}</tr></thead>
+      <tbody>${rows}</tbody>
+    </table>
+  </div>
+  <div class="glass card hint">Developer всегда имеет полный доступ и в матрице не участвует (и не может снять права у себя). Рядовой состав сдаёт и видит только свои отчёты; D.C. — плюс просмотр/одобрение отчётов и заявок; Commander/Assist. Curator — управление составом; Curator — все права. Изменения проверяются и на сервере (api/db.js).</div>`;
+}
+
+function bindRbac() {
+  if (!isDev() || !rbacDraft) return;
+  document.querySelectorAll("[data-mx]").forEach(cb => cb.onchange = () => {
+    const pos = cb.dataset.mx, perm = cb.dataset.mperm;
+    const set = new Set(rbacDraft[pos]);
+    if (cb.checked) set.add(perm); else set.delete(perm);
+    rbacDraft[pos] = PERM_KEYS.filter(k => set.has(k));
+  });
+  const reload = document.getElementById("mxReload");
+  if (reload) reload.onclick = () => { rbacDraft = null; renderView(); };
+  const save = document.getElementById("mxSave");
+  if (save) save.onclick = async () => {
+    save.disabled = true;
+    save.textContent = "⏳ Сохранение...";
+    try {
+      const res = await dbCall({ op: "rbacSave", matrix: rbacDraft });
+      S.matrix = res.matrix;
+      rbacDraft = null;
+      toast("Матрица прав сохранена ✅", "ok");
+      renderNav();
+      renderView();
+    } catch (ex) { toast(authErrorRu(ex), "bad"); }
+    save.disabled = false;
+    save.textContent = "Сохранить матрицу";
+  };
+  const mig = document.getElementById("mxMigrate");
+  if (mig) mig.onclick = async () => {
+    mig.disabled = true;
+    mig.textContent = "⏳ Миграция...";
+    try {
+      const r = await dbCall({ op: "migrateRbac" });
+      toast(`Миграция: обновлено ${r.migrated}, уже было ${r.skipped} из ${r.total}`, "ok");
+      if (r.matrix) S.matrix = r.matrix;
+      S.users = await dbCall({ op: "list", col: "users" });
+      rbacDraft = null;
+      renderNav();
+      renderView();
+    } catch (ex) { toast(authErrorRu(ex), "bad"); }
+    mig.disabled = false;
+    mig.textContent = "Мигрировать аккаунты";
+  };
+}
+
 /* ---------- Выплаты и баланс ---------- */
 function viewPayroll() {
-  const manage = can("manage_balance");
-  const setPays = can("set_payouts");
+  const manage = legacyCan("manage_balance");
+  const setPays = legacyCan("set_payouts");
   const ex = examField();
 
   const payoutEditor = setPays ? `

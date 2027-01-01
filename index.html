@@ -87,51 +87,20 @@
       </ul>
       <div class="hint" style="margin-top:10px">Все требования подтверждаются скриншотами: <code>/pass</code> + <code>/time</code>, <code>/licenses</code> + <code>/time</code> и выписка из тира <code>/myskill</code> + <code>/time</code>.</div>
     </section>
-    <!-- Подача заявления в Академию (публично, без входа) -->
+    <!-- Подача заявления в Академию (публично; список полей загружается из БД) -->
     <section id="apply" class="glass card land-card pop-in">
-      <h2 class="grad-text">Подача заявления в Полицейскую Академию LSPD</h2>
-      <p class="muted" style="margin-bottom:14px">Заполните форму — руководство PTD рассмотрит заявку. Скриншоты загрузите на Imgur (imgur.com) или Yapx (yapx.ru) и вставьте прямые ссылки.</p>
+      <h2 class="grad-text" id="af_title">Заявление в Полицейскую Академию LSPD</h2>
+      <p class="muted" id="af_desc" style="margin-bottom:14px">Загрузка формы…</p>
+
+      <!-- Набор закрыт: вместо формы показывается плашка (переключатель в /ptd) -->
+      <div id="afClosed" class="land-closed hidden">
+        <b>⏸ Набор в Полицейскую Академию приостановлен</b>
+        <span>Руководство PTD временно закрыло приём заявок. Следите за объявлениями — форма появится здесь снова.</span>
+      </div>
 
       <form id="applyForm" class="land-form" autocomplete="off" novalidate>
-        <div class="grid grid-2">
-          <label class="field">
-            <span>Игровой никнейм (Имя_Фамилия) *</span>
-            <input id="af_nick" name="nick" type="text" placeholder="John_Carter" maxlength="41" required>
-          </label>
-          <div class="grid grid-2" style="gap:10px">
-            <label class="field">
-              <span>Возраст (OOC) *</span>
-              <input id="af_age" name="age" type="number" min="12" max="80" placeholder="18" required>
-            </label>
-            <label class="field">
-              <span>Игровой уровень (LVL) *</span>
-              <input id="af_level" name="level" type="number" min="1" max="100" placeholder="12" required>
-            </label>
-          </div>
-        </div>
-
-        <label class="field">
-          <span>Скриншот статистики / паспорта (/pass + /time) *</span>
-          <input id="af_stat" name="statShot" type="url" placeholder="https://imgur.com/… или https://yapx.ru/…" required>
-        </label>
-        <label class="field">
-          <span>Скриншот лицензий (/licenses + /time) *</span>
-          <input id="af_lic" name="licShot" type="url" placeholder="https://imgur.com/… или https://yapx.ru/…" required>
-        </label>
-        <label class="field">
-          <span>Скриншот выписки из тира (/myskill + /time) *</span>
-          <input id="af_skill" name="skillShot" type="url" placeholder="https://imgur.com/… или https://yapx.ru/…" required>
-        </label>
-
-        <label class="field">
-          <span>Связь: ссылка на VK или Discord *</span>
-          <input id="af_contact" name="contact" type="text" placeholder="https://vk.com/… или discord: username#0000" maxlength="160" required>
-        </label>
-
-        <label class="field">
-          <span>Почему хотите вступить в LSPD и знакомы ли с ФП/УК/АК? *</span>
-          <textarea id="af_about" name="about" placeholder="Расскажите о себе и опыте…" maxlength="2000" required></textarea>
-        </label>
+        <!-- Поля формы рендерит landing.js по данным academy_form/current -->
+        <div id="afFields" class="grid" style="gap:14px"></div>
 
         <!-- Honeypot: скрытое поле-ловушка для ботов (реальные пользователи его не видят) -->
         <div class="hp-field" aria-hidden="true">
@@ -147,7 +116,10 @@
           <button class="btn btn-ghost btn-sm" type="button" id="af_captcha_refresh" title="Другой вопрос">⟳</button>
         </div>
 
-        <button class="btn btn-primary btn-block shine" type="submit" id="af_submit">Отправить заявление <span class="arrow">→</span></button>
+        <div class="fb-toolbar">
+          <button class="btn btn-primary shine" type="submit" id="af_submit">Отправить <span class="arrow">→</span></button>
+          <button class="btn btn-ghost" type="button" id="af_clear">Очистить форму</button>
+        </div>
         <div id="af_error" class="form-error" hidden></div>
       </form>
 

@@ -2,7 +2,8 @@
 
 /* ============ LSPD Center — публичная главная страница (Evolve RP) ============ */
 /* Без авторизации: hero, требования, форма заявления в Полицейскую Академию
-   и проверка статуса. Серверный шлюз — тот же /api/db (Vercel). */
+   и проверка статуса. Список полей формы приходит из БД (academy_form/current),
+   поэтому руководство меняет его в /ptd без правки кода. */
 
 import { firebaseConfig } from "./firebase-config.js";
 
@@ -34,8 +35,7 @@ function browserFp() {
 }
 
 /* Локальный (браузерный) кулдаун между заявками — первая линия rate limit.
-   Авторитетная проверка остаётся на сервере (api/db.js, Firestore academy_rl),
-   здесь лишь не тратим запрос пользователя впустую. */
+   Авторитетная проверка остаётся на сервере (api/db.js, Firestore academy_rl). */
 const COOLDOWN_KEY = "lspd_acad_last_v1";
 const APPLY_COOLDOWN_MS = 10 * 60 * 1000; // те же 10 минут, что и на сервере
 const markApplied = () => { try { localStorage.setItem(COOLDOWN_KEY, String(Date.now())); } catch { } };
@@ -114,44 +114,138 @@ async function loadCaptcha() {
   }
 }
 
-/* ---------- Отправка заявления ---------- */
+/* ============================================================
+   Динамическая форма заявления (поля приходят из academy_form/current)
+   ============================================================ */
 const NICK_RE = /^[A-Za-zА-Яа-яЁё]{2,20}_[A-Za-zА-Яа-яЁё]{2,20}$/;
+const SCREEN_HOSTS = ["imgur.com", "yapx.ru", "ibb.co", "prnt.sc", "prntscr.com"];
 
+let FORM = null; // { title, description, open, fields: [{id,label,placeholder,type,required,options,system}] }
+
+function fieldHtml(f) {
+  const req = f.required ? " *" : "";
+  const need = f.required ? "required" : "";
+  const ph = esc(f.placeholder || "");
+  const head = `<span>${esc(f.label)}${req}</span>`;
+  if (f.type === "number")
+    return `<label class="field">${head}<input type="number" inputmode="numeric" data-fid="${esc(f.id)}" placeholder="${ph}" ${need}></label>`;
+  if (f.type === "select")
+    return `<label class="field">${head}<select data-fid="${esc(f.id)}" ${need}>
+        <option value="">— выберите —</option>
+        ${(f.options || []).map(o => `<option value="${esc(o)}">${esc(o)}</option>`).join("")}
+      </select></label>`;
+  if (f.type === "screenshot")
+    return `<label class="field">${head}<input type="url" data-fid="${esc(f.id)}" placeholder="${ph || "https://imgur.com/…"}" ${need}></label>`;
+  return `<label class="field">${head}<input type="text" data-fid="${esc(f.id)}" placeholder="${ph}" maxlength="1000" ${need}></label>`;
+}
+
+function renderForm(form) {
+  FORM = form;
+  const title = document.getElementById("af_title");
+  const desc = document.getElementById("af_desc");
+  const box = document.getElementById("afFields");
+  const formEl = document.getElementById("applyForm");
+  const closed = document.getElementById("afClosed");
+  if (!form) { if (desc) desc.textContent = "Форма временно недоступна."; return; }
+  if (title) title.textContent = form.title || "Заявление в Полицейскую Академию LSPD";
+  if (desc) desc.textContent = form.description || "";
+  // Набор закрыт — вместо формы плашка о приостановке приёма
+  if (form.open === false) {
+    formEl?.classList.add("hidden");
+    closed?.classList.remove("hidden");
+    return;
+  }
+  closed?.classList.add("hidden");
+  formEl?.classList.remove("hidden");
+  if (box) box.innerHTML = (form.fields || []).map(fieldHtml).join("");
+}
+
+async function loadForm() {
+  const desc = document.getElementById("af_desc");
+  try {
+    const res = await dbCall({ op: "academyFormGet" }, { timeout: 9000, retries: 2 });
+    renderForm(res?.form || null);
+  } catch (ex) {
+    if (desc) desc.textContent = "Не удалось загрузить форму — обновите страницу позже.";
+    console.error("Форма Академии:", ex?.code || ex?.message || ex);
+  }
+}
+
+function collectAnswers() {
+  const out = {};
+  for (const f of FORM?.fields || []) {
+    const el = document.querySelector(`#afFields [data-fid="${f.id}"]`);
+    if (!el) continue;
+    out[f.id] = f.type === "number" ? (el.value === "" ? "" : Number(el.value)) : el.value.trim();
+  }
+  return out;
+}
+
+/* Клиентская валидация (сервер повторно проверяет по актуальной форме) */
+function validateAnswers(form, answers) {
+  for (const f of form.fields) {
+    const v = answers[f.id];
+    if (f.type === "number") {
+      const empty = v === "" || v === null || v === undefined;
+      if (empty || !Number.isFinite(Number(v))) {
+        if (f.required) return `Заполните поле «${f.label}».`;
+        continue;
+      }
+      if (f.system === "level" && (v < 1 || v > 1000)) return "Укажите игровой уровень от 1 до 1000.";
+      continue;
+    }
+    const s = String(v ?? "").trim();
+    if (!s) { if (f.required) return `Заполните поле «${f.label}».`; continue; }
+    if (f.system === "nick" && !NICK_RE.test(s)) return "Никнейм должен быть формата «Имя_Фамилия».";
+    if (f.type === "screenshot") {
+      let u = null;
+      try { u = new URL(s); } catch { return `«${f.label}»: вставьте ссылку вида https://…`; }
+      if (u.protocol !== "https:") return `«${f.label}»: ссылка должна начинаться с https://`;
+      const h = u.hostname.toLowerCase();
+      if (!SCREEN_HOSTS.some(host => h === host || h.endsWith("." + host)))
+        return `«${f.label}»: загрузите скриншот на imgur.com или yapx.ru`;
+    }
+    if (f.type === "select" && !(f.options || []).includes(s)) return `«${f.label}»: выберите вариант из списка.`;
+  }
+  return "";
+}
+
+/* ---------- Отправка заявления ---------- */
 function initApplyForm() {
   const form = document.getElementById("applyForm");
   if (!form) return;
   const errBox = document.getElementById("af_error");
   const submit = document.getElementById("af_submit");
   const refresh = document.getElementById("af_captcha_refresh");
+  const clear = document.getElementById("af_clear");
   if (refresh) refresh.onclick = loadCaptcha;
 
   const showErr = m => { errBox.hidden = false; errBox.textContent = m; toast(m, "bad"); };
   const hideErr = () => { errBox.hidden = true; errBox.textContent = ""; };
 
+  // «Очистить форму» — сброс полей, ошибок и результата проверки статуса
+  if (clear) clear.onclick = () => {
+    form.reset();
+    hideErr();
+    document.getElementById("sf_result")?.classList.add("hidden");
+    loadCaptcha();
+  };
+
   form.onsubmit = async e => {
     e.preventDefault();
     hideErr();
-    const val = id => document.getElementById(id)?.value.trim() ?? "";
-    const nick = val("af_nick");
-    const age = Math.round(+val("af_age") || 0);
-    const level = Math.round(+val("af_level") || 0);
-    const statShot = val("af_stat"), licShot = val("af_lic"), skillShot = val("af_skill");
-    const contact = val("af_contact"), about = val("af_about");
-    const websiteUrl = val("af_website"); // honeypot — должен остаться пустым
-    const answer = val("af_captcha");
+    if (!FORM) return showErr("Форма ещё не загружена — обновите страницу.");
+    if (FORM.open === false) return showErr("Набор в Академию приостановлен.");
 
-    if (!NICK_RE.test(nick)) return showErr("Никнейм должен быть формата «Имя_Фамилия».");
-    if (age < 12 || age > 80) return showErr("Укажите возраст (OOC) от 12 до 80.");
-    if (level < 1 || level > 100) return showErr("Укажите игровой уровень (LVL) от 1 до 100.");
-    for (const [u, n] of [[statShot, "статистики / паспорта"], [licShot, "лицензий"], [skillShot, "выписки из тира"]]) {
-      if (!/^https:\/\//i.test(u)) return showErr(`Скриншот ${n}: вставьте ссылку https:// (Imgur или Yapx).`);
-    }
-    if (contact.length < 3) return showErr("Укажите ссылку на VK или Discord.");
-    if (about.length < 20) return showErr("Опишите подробнее, почему хотите вступить в LSPD.");
+    const answers = collectAnswers();
+    const bad = validateAnswers(FORM, answers);
+    if (bad) return showErr(bad);
+
+    const websiteUrl = document.getElementById("af_website")?.value.trim() ?? ""; // honeypot
+    const answer = document.getElementById("af_captcha").value.trim();
     if (!captcha) return showErr("Контрольный вопрос не загружен — нажмите ⟳ и попробуйте снова.");
     if (answer === "") return showErr("Ответьте на контрольный вопрос.");
 
-    // Клиентский rate limit (localStorage): сервер дополнительно проверит свой лимит
     const leftMs = lastApplyLeft();
     if (leftMs > 0)
       return showErr(`Заявку можно отправлять не чаще раза в 10 минут. Повторите через ${Math.ceil(leftMs / 60000)} мин.`);
@@ -163,12 +257,13 @@ function initApplyForm() {
       const res = await dbCall({
         op: "academyApply",
         data: {
-          nick, age, level, statShot, licShot, skillShot, contact, about,
-          websiteUrl, fp: browserFp(),
+          answers,
+          websiteUrl,
+          fp: browserFp(),
           captcha: { a: captcha.a, b: captcha.b, issuedAt: captcha.issuedAt, mac: captcha.mac, answer: +answer },
         },
       }, { timeout: 15000, retries: 0 });
-      markApplied(); // фиксируем время отправки для клиентского кулдауна
+      markApplied();
       if (res?.submitted === false) { // сработал honeypot — молчаливый «успех»
         form.classList.add("hidden");
         toast("Заявление отправлено", "ok");
@@ -191,10 +286,11 @@ function initApplyForm() {
       };
       toast("Заявление отправлено!", "ok");
       const sf = document.getElementById("sf_nick");
-      if (sf) sf.value = nick;
+      if (sf) sf.value = res.nick;
     } catch (ex) {
       showErr(ex?.message || "Не удалось отправить заявление.");
       if (["captcha-wrong", "captcha-invalid", "captcha-expired"].includes(ex?.code)) loadCaptcha();
+      if (ex?.code === "recruitment-closed") loadForm(); // набор закрыли только что
     }
     submit.disabled = false;
     submit.innerHTML = original;
@@ -241,4 +337,5 @@ function initStatusCheck() {
 initSparkles();
 initApplyForm();
 initStatusCheck();
+loadForm();
 loadCaptcha();
