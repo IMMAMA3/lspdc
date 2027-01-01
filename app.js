@@ -64,8 +64,8 @@ async function dbCall(body, { timeout = 8000, retries = 2 } = {}) {
     } catch (e) {
       last = e;
       const c = String(e?.code || "");
-      const retryable = ["network-request-failed", "unavailable", "internal", "resource-exhausted"].includes(c)
-        || e instanceof TypeError; // таймаут и права — не ретраим, отдаём пользователю
+      const retryable = ["network-request-failed", "unavailable", "internal"].includes(c)
+        || e instanceof TypeError; // 429 (resource-exhausted) не ретраим — включаем паузу-бэкофф
       if (retryable && i < retries) { await sleepMs(700); continue; }
       throw e;
     }
@@ -512,15 +512,21 @@ function updateUsersTable() {
   bindUsersTable();
 }
 
-/* ---------- Опрос сервера /api/db (параллельно, без перегрузки) ---------- */
-/* Обновление — циклический опрос, но: пауза в фоновой вкладке, метаданные
-   (форма/выплаты/интеграции) раз в минуту, заявки — не чаще 12 с,
-   запросы идут параллельно и не «валит» весь опрос одна ошибка. */
-let pollTimer = null, pollBusy = false;
-const POLL_MS = 6000;
-const META_TTL = 60 * 1000;
-const ACAD_TTL = 12 * 1000;
-let metaAt = 0, acadAt = 0;
+/* ---------- Синхронизация кабинета: ОДИН запрос `sync` вместо 8 ---------- */
+/* Раньше каждый тик (6 с) отправлял 8 Edge-вызовов, и каждый читал
+   uids + users + rbac из Firestore → быстрый выход на квоту и ошибка
+   «Слишком много запросов» (429 resource-exhausted). Теперь:
+   • один вызов `sync` отдаёт users/balances/history/reports/form/payouts/
+     integrations/academy сразу;
+   • интервал 15 с, не чаще одного запроса в 4 с;
+   • при 429 — тихая пауза-бэкофф (30 → 60 → 150 с), без красных тостов. */
+let pollTimer = null, pollBusy = false, lastPollAt = 0;
+let pollPauseSteps = 0;        // 0 — норма; далее шаги паузы по 30 с
+let pollPausedUntil = 0;
+let syncThrottleToastAt = 0;
+const POLL_MS = 30000;   // было 6 с × 8 запросов; теперь 1 запрос раз в 30 с
+const MIN_POLL_GAP = 4000;
+const SYNC_TIMEOUT = 15000;
 
 const applyUsers = users => {
   S.users = Array.isArray(users) ? users : [];
@@ -557,81 +563,61 @@ const applyUsers = users => {
   }
 };
 
-const applyMeta = async () => {
-  const [form, payouts, integrations] = await Promise.all([
-    dbCall({ op: "get", col: "form", id: "current" }),
-    dbCall({ op: "get", col: "payouts", id: "current" }),
-    dbCall({ op: "get", col: "integrations", id: "current" }),
-  ]);
-  S.form = form || null;
-  S.payouts = payouts?.values || {};
-  S.integrations = integrations || {};
+/* Применение единого снимка `sync` ко всем разделам кабинета */
+const applySync = data => {
+  if (!data || typeof data !== "object") return;
+  if (Array.isArray(data.users)) applyUsers(data.users);
+  if (Array.isArray(data.balances)) {
+    S.balances = {};
+    data.balances.forEach(b => { S.balances[b.id] = b.amount || 0; });
+  }
+  if (Array.isArray(data.history)) S.history = data.history;
+  if (Array.isArray(data.reports)) applyReports(data.reports);
+  if ("form" in data) S.form = data.form || null;
+  if (data.payouts !== undefined) S.payouts = data.payouts?.values || {};
+  if (data.integrations !== undefined) S.integrations = data.integrations || {};
+  if (Array.isArray(data.academy)) { S.academy = data.academy; S.academyLoaded = true; }
   if (!S.form && isDev()) {
-    // Формы нет — разработчик создаёт дефолтную (права проверяет сервер)
     dbCall({ op: "set", col: "form", id: "current", data: defaultForm() })
       .catch(e => console.error("Не удалось создать форму по умолчанию:", e));
   }
 };
 
-async function pollNow() {
+async function pollNow({ force = false } = {}) {
   if (!S.inApp || pollBusy) return;
-  // Фоновая вкладка не грузит сеть/батарею: при возврате — мгновенный опрос
+  // Фоновая вкладка не грузит сеть/батарею: при возврате — опрос
   if (typeof document !== "undefined" && document.hidden) return;
-  // Пока идёт «окно свежего логина» — не долбим сервер и не рискуем ложным 401
+  // «Окно свежего логина» — не долбим сервер и не рискуем ложным 401
   if (Date.now() < S.authGraceUntil) return;
+  // Пауза после 429: ждём, пока лимит Firestore не отпустит
+  if (Date.now() < pollPausedUntil) return;
+  // Не чаще одного запроса в MIN_POLL_GAP (кроме явного force)
+  if (!force && Date.now() - lastPollAt < MIN_POLL_GAP) return;
   pollBusy = true;
+  lastPollAt = Date.now();
   try {
-    const [usersR, balR, histR] = await Promise.allSettled([
-      dbCall({ op: "list", col: "users" }),
-      dbCall({ op: "list", col: "balances" }),
-      dbCall({ op: "list", col: "history", limit: 200, sort: { field: "at", desc: true } }),
-    ]);
-
-    if (usersR.status === "fulfilled") {
-      applyUsers(usersR.value);
-      S.authFailures = 0; // успешный опрос подтверждает сессию
-    } else {
-      const ex = usersR.reason;
-      console.error("Ошибка загрузки сотрудников:", ex?.code || ex?.message || ex);
-      const keepGoing = await guardSession(ex);
-      if (!keepGoing) return;
-    }
-    if (!S.inApp) return; // вышли из аккаунта во время опроса
-
-    if (balR.status === "fulfilled") {
-      S.balances = {};
-      (Array.isArray(balR.value) ? balR.value : []).forEach(b => { S.balances[b.id] = b.amount || 0; });
-    }
-    if (histR.status === "fulfilled") S.history = Array.isArray(histR.value) ? histR.value : [];
-
-    // Отчёты — отдельным запросом: сбой выборки не должен обнулять весь кабинет
-    try {
-      applyReports(await dbCall({ op: "list", col: "reports", sort: { field: "submittedAt", desc: true } }));
-    } catch (ex) {
-      console.error("Ошибка загрузки отчётов:", ex?.code || ex?.message || ex);
-      S.reportsLoaded = true;
-      const keepGoing = await guardSession(ex);
-      if (!keepGoing) return;
-    }
-
-    // Метаданные (форма, выплаты, интеграции) — раз в минуту, не каждый тик
-    if (Date.now() - metaAt > META_TTL) {
-      await applyMeta();
-      metaAt = Date.now();
-    }
-
-    // Заявки — только тем, кому доступно, и не чаще раза в 12 секунд
-    if (can("can_view_academy_apps") && Date.now() - acadAt > ACAD_TTL) {
-      acadAt = Date.now();
-      dbCall({ op: "academyList" })
-        .then(rows => { S.academy = rows; S.academyLoaded = true; safeRenderView(); })
-        .catch(e => console.error("Заявки:", e?.message || e));
-    }
-
-    if (S.view === "users") updateUsersTable(); // фоновый список справа, форму не трогаем
-    safeRenderView(); // полный рендер — только если пользователь не в форме/вводе
+    const data = await dbCall({ op: "sync" }, { timeout: SYNC_TIMEOUT, retries: 1 });
+    S.authFailures = 0;          // успешная синхронизация = сессия жива
+    pollPauseSteps = 0;
+    pollPausedUntil = 0;
+    applySync(data);
+    if (S.view === "users") updateUsersTable(); // фоновый список справа
+    safeRenderView();                           // полный рендер — только вне форм
   } catch (ex) {
-    console.error("Ошибка опроса сервера:", ex?.code || ex?.message || ex);
+    /* 429 от Firestore: тихо ждём, интерфейс продолжает работать на
+       последних данных; красный тост — максимум один раз в 10 минут */
+    if (ex?.code === "resource-exhausted") {
+      pollPauseSteps = Math.min(pollPauseSteps + 1, 5);
+      const pauseSec = pollPauseSteps * 30;
+      pollPausedUntil = Date.now() + pauseSec * 1000;
+      console.warn(`Лимит запросов Firestore — пауза ${pauseSec} с`);
+      if (Date.now() > syncThrottleToastAt) {
+        syncThrottleToastAt = Date.now() + 10 * 60 * 1000;
+        toast(`Сервер ограничил частоту запросов — обновление приостановлено на ${pauseSec} с.`, "");
+      }
+      return;
+    }
+    console.error("Ошибка синхронизации:", ex?.code || ex?.message || ex);
     await guardSession(ex);
   } finally {
     pollBusy = false;
@@ -640,14 +626,15 @@ async function pollNow() {
 
 function startPolling({ delay = 0 } = {}) {
   if (pollTimer) return;
-  // Первый тик — с задержкой после логина, чтобы не соревноваться с записью сессии
-  if (delay > 0) setTimeout(() => { if (!pollTimer) pollNow(); }, delay);
-  else pollNow();
+  /* Первый тик — сразу после «окна свежего логина» (а не через POLL_MS),
+     чтобы кабинет наполнился данными через ~3 секунды после входа */
+  const firstAt = Math.max(delay, S.authGraceUntil - Date.now() + 250, 0);
+  setTimeout(() => pollNow({ force: true }), firstAt);
   pollTimer = setInterval(pollNow, POLL_MS);
   // Вернулись на вкладку — сразу свежие данные (без ожидания тика)
   if (typeof document !== "undefined" && !startPolling._vis) {
     startPolling._vis = true;
-    document.addEventListener("visibilitychange", () => { if (!document.hidden) pollNow(); });
+    document.addEventListener("visibilitychange", () => { if (!document.hidden) pollNow({ force: true }); });
   }
 }
 function stopPolling() {
@@ -2562,8 +2549,8 @@ function openDeduct(userId) {
     try {
       // Списание выполняет сервер: правка баланса + запись в журнал одним вызовом
       await dbCall({ op: "deduct", userId: u.id, userName: u.name, amount, reason });
-      await refetchReports(); // свежие балансы/журнал подтянут и циклы опроса
-      pollNow();
+      await refetchReports(); // свежие балансы/журнал подтянут и цикл синхронизации
+      pollNow({ force: true });
       closeModal();
       toast(`Списано ${fmtMoney(amount)} — ${u.name}`, "bad");
     } catch (ex) { toast(authErrorRu(ex), "bad"); }
