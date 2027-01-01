@@ -1,43 +1,55 @@
 /* ============ LSPD Center — публичная главная (landing) ============ */
-/* Расширяет styles.css: тёмная тактическая тема, glassmorphism, адаптив */
+/* Матовая графитовая тема (#111318), без неона и лишних коробок */
 body.landing{min-height:100vh}
 .land-content{padding-top:0}
 .land-nav{display:flex;align-items:center;gap:8px;flex:0 0 auto}
-.land-nav-link{text-decoration:none;display:inline-flex;align-items:center;height:38px}
-.land-nav-link:hover{color:var(--ink);background:var(--glass-2)}
 
-/* ---------- Hero ---------- */
-.hero{display:grid;gap:14px;padding:30px;text-align:left}
-.hero h1{font-size:clamp(24px,4vw,38px);line-height:1.15}
-.hero-sub{color:var(--muted);max-width:80ch;font-size:15px}
-.hero-actions{margin-top:4px}
-.land-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px;margin:4px 0}
-.land-stat{padding:14px 16px;border:1px solid var(--stroke);border-radius:14px;background:rgba(10,15,35,.35);display:grid;gap:2px}
-.land-stat b{font-size:19px}
-.land-stat span{font-size:12px;color:var(--muted)}
-
-/* Hero: только две симметричные карточки статусов приёма (1 колонка на мобиле, 2 на десктопе) */
-.land-stats-status{grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:6px 0 2px}
-@media(max-width:559px){ .land-stats-status{grid-template-columns:1fr} }
-.land-stat-status{
-  display:flex;align-items:center;justify-content:space-between;gap:12px;
-  padding:16px 18px;border-color:rgba(255,255,255,.12);
-  background:linear-gradient(135deg,rgba(59,130,246,.09),rgba(139,92,246,.07));
-  transition:border-color .2s var(--ease), box-shadow .2s var(--ease), transform .2s var(--ease)
+/* Кнопка входа в закрытый раздел LSPD OS */
+.lspd-os-btn{
+  display:inline-flex;align-items:center;gap:8px;height:40px;padding:0 15px;
+  border-radius:10px;border:1px solid rgba(92,147,232,.4);
+  background:rgba(43,92,168,.20);color:#DCE6F6;text-decoration:none;
+  font:600 13px/1 "Segoe UI",sans-serif;letter-spacing:.2px;white-space:nowrap;
+  transition:background .18s var(--ease), border-color .18s var(--ease), color .18s var(--ease);
 }
-.land-stat-status:hover{border-color:rgba(77,163,255,.32);box-shadow:0 10px 28px rgba(2,6,23,.45);transform:translate3d(0,-1px,0)}
-.land-stat-label{font-size:12.5px;font-weight:700;letter-spacing:.4px;text-transform:uppercase;color:var(--muted)}
-.land-stat-value{font-size:17px;font-weight:800;white-space:nowrap}
+.lspd-os-btn svg{flex:0 0 auto;opacity:.95}
+.lspd-os-btn:hover{background:rgba(43,92,168,.30);border-color:rgba(92,147,232,.6);color:#F1F5FB}
+.lspd-os-btn:focus-visible{outline:2px solid rgba(92,147,232,.65);outline-offset:2px}
+
+/* ---------- Hero: тег + крупный заголовок + ровный текст ---------- */
+.hero{display:grid;gap:16px;padding:14px 0 4px;text-align:left}
+/* тег строго по ширине текста, а не полоской во всю ширину */
+.hero-tag{
+  justify-self:start;width:fit-content;max-width:100%;
+  font-size:11.5px;letter-spacing:.6px;text-transform:uppercase;
+  color:#B9C6DA;border-color:rgba(255,255,255,.12);background:rgba(255,255,255,.04)
+}
+.hero-title{
+  font-size:clamp(27px,4.4vw,44px);line-height:1.12;font-weight:800;letter-spacing:-.6px;
+  color:var(--ink);max-width:60rem
+}
+.hero-title-loc{font-weight:500;color:var(--muted);letter-spacing:-.2px}
+/* Описание — на всю ширину текстового блока, с тонкой левой акцентной полосой */
+.hero-lead{
+  display:grid;gap:10px;max-width:48rem;
+  padding:2px 0 2px 16px;border-left:2px solid rgba(92,147,232,.65);
+  color:var(--muted);font-size:15px;line-height:1.65
+}
+.hero-lead b{color:var(--ink);font-weight:600}
+.hero-lead p:first-child{font-size:16px;line-height:1.55}
 
 /* ---------- Информационные блоки ---------- */
 .land-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:14px}
 .land-card h2{font-size:21px;margin-bottom:12px}
 .land-card h3{font-size:18px;margin-bottom:10px}
-.land-list{display:grid;gap:8px;list-style:none;color:var(--muted);font-size:14px}
-.land-list li{padding:10px 12px;border:1px solid var(--stroke);border-radius:12px;background:rgba(10,15,35,.3)}
+/* Списки — ровные строки с тонкими разделителями, без «коробок» */
+.land-list{display:grid;list-style:none;color:var(--muted);font-size:14px}
+.land-list li{padding:11px 2px;border-bottom:1px solid var(--stroke)}
+.land-list li:last-child{border-bottom:none}
 .land-list b{color:var(--ink)}
-.land-checklist{display:grid;gap:8px;list-style:none;margin-top:8px}
-.land-checklist li{padding:10px 12px;border:1px solid var(--stroke);border-radius:12px;background:rgba(10,15,35,.3);font-size:14px}
+.land-checklist{display:grid;list-style:none;margin-top:2px}
+.land-checklist li{padding:10px 2px;border-bottom:1px solid var(--stroke);font-size:14px;color:var(--muted)}
+.land-checklist li:last-child{border-bottom:none}
 .land-checklist b{color:var(--ink)}
 
 /* ---------- Форма заявления ---------- */
@@ -56,17 +68,17 @@ body.landing{min-height:100vh}
 .land-result .muted{font-size:13px}
 
 /* Статус заявки */
-.land-status{margin-top:12px;padding:16px;border:1px solid var(--stroke);border-radius:14px;background:rgba(10,15,35,.35);display:grid;gap:8px}
+.land-status{margin-top:12px;padding:16px;border:1px solid var(--stroke);border-radius:12px;background:rgba(255,255,255,.03);display:grid;gap:8px}
 .land-status .status-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
-.land-status .comment{padding:10px 12px;border-left:3px solid var(--stroke-2);border-radius:10px;background:rgba(10,15,35,.3);font-size:14px;white-space:pre-wrap}
+.land-status .comment{padding:10px 12px;border-left:2px solid var(--stroke-2);border-radius:8px;background:rgba(255,255,255,.03);font-size:14px;white-space:pre-wrap}
 
 /* Якорная прокрутка к форме с учётом липкой шапки */
-#apply,#requirements{scroll-margin-top:96px}
+#apply,#requirements,#status{scroll-margin-top:96px}
 
 @media(max-width:767px){
-  .hero{padding:20px 16px}
-  .hero h1{font-size:26px}
-  .land-nav-link{padding:8px 10px;font-size:12px}
+  .hero{padding:10px 0 2px;gap:14px}
+  .hero-title{font-size:26px}
+  .lspd-os-btn{height:38px;padding:0 12px;font-size:12.5px}
   .brand-text{font-size:16px}
   .land-captcha{flex-wrap:wrap}
   .land-captcha .btn{width:100%;height:44px}
@@ -75,39 +87,50 @@ body.landing{min-height:100vh}
 /* ============================================================
    Два независимых направления приёма (Контракт · Академия)
    ============================================================ */
-/* Главный текст описания департамента — на видном месте */
-.hero-lead{font-size:16.5px;line-height:1.5;color:var(--ink);max-width:90ch;
-  padding:12px 16px;border-radius:14px;border:1px solid var(--stroke-2);
-  background:linear-gradient(120deg,rgba(59,130,246,.14),rgba(139,92,246,.14))}
-.hero-lead b{font-weight:700}
+.section-head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin:6px 0 -2px}
+.section-title{font-size:23px;margin:0;color:var(--ink);font-weight:700;letter-spacing:-.2px}
+.status-link{text-decoration:none;gap:7px;color:var(--muted)}
+.status-link:hover{color:var(--ink)}
 
-.section-title{font-size:23px;margin:6px 0 -4px}
+/* Симметричные карточки: 1 колонка на мобиле, 2 на десктопе */
+.land-apply-grid{display:grid;grid-template-columns:1fr;gap:16px;align-items:start}
+@media(min-width:768px){.land-apply-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 
-.land-apply-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(420px,1fr));gap:16px;align-items:start}
-.land-app{padding:24px;display:grid;gap:14px;scroll-margin-top:96px}
+.land-app{padding:22px;display:grid;gap:14px;scroll-margin-top:96px}
 .app-head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
-.app-head h3{font-size:19px}
-.app-desc{font-size:14px;margin-top:-6px}
-.app-req{display:grid;gap:8px}
+.app-head h3{font-size:19px;font-weight:700}
+.app-desc{font-size:14px;margin-top:-4px;line-height:1.6}
+
+/* Действие направления внутри карточки */
+.app-action{display:grid;gap:8px;justify-items:start}
+.app-action .btn{width:100%}
+.app-action-note{font-size:12px;color:var(--muted);line-height:1.5}
+/* Заблокированная кнопка «Приём закрыт» */
+.btn-locked{
+  background:rgba(255,255,255,.03);border:1px dashed rgba(255,255,255,.14);
+  color:var(--muted);cursor:not-allowed;box-shadow:none
+}
+.btn-locked:hover{transform:none;box-shadow:none;background:rgba(255,255,255,.03)}
+
+.app-req{display:grid;gap:6px}
 .app-req-title{font-size:11.5px;font-weight:700;letter-spacing:.8px;text-transform:uppercase;color:var(--muted)}
 .land-app .land-checklist{margin-top:0}
 .land-app .land-checklist li{font-size:13.5px}
-.land-content code{padding:1px 6px;border-radius:7px;font-family:Consolas,monospace;font-size:12.5px;
-  background:rgba(10,15,35,.55);border:1px solid var(--stroke);color:#c7d6ff;white-space:nowrap}
+.land-content code{padding:1px 6px;border-radius:6px;font-family:Consolas,monospace;font-size:12.5px;
+  background:rgba(255,255,255,.05);border:1px solid var(--stroke);color:#C9D6EC;white-space:nowrap}
 
 /* Бейджи статуса приёма и типа заявки (.chip.st*, .chip.kind*) — в styles.css */
 
 /* Проверка статуса: одна запись = одна заявка (направление + статус) */
-.land-status .status-app{display:grid;gap:8px;padding:14px;border:1px solid var(--stroke);border-radius:14px;
-  background:rgba(10,15,35,.35)}
+.land-status .status-app{display:grid;gap:8px;padding:14px;border:1px solid var(--stroke);border-radius:12px;
+  background:rgba(255,255,255,.03)}
 .land-status .status-app + .status-app{margin-top:10px}
-#status{scroll-margin-top:96px}
 
 @media(max-width:560px){
-  .land-apply-grid{grid-template-columns:1fr}
   .land-app{padding:18px 16px}
-  .hero-lead{font-size:15px;padding:10px 12px}
+  .hero-lead{font-size:14.5px;padding-left:13px}
   .section-title{font-size:20px}
   .land-content code{white-space:normal}
 }
+
 

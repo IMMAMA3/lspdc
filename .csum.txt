@@ -1,0 +1,4 @@
+.ts-l.txt: exit:0
+.c1.txt: ci:0
+.c2.txt: vs:0
+.c3.txt: st:0

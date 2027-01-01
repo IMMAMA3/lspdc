@@ -333,12 +333,10 @@ select option{background:#1A1E27}
 .chip.rejected{color:#fb7185;border-color:rgba(251,113,133,.4);background:rgba(251,113,133,.1)}
 .chip.rank{color:#93c5fd;border-color:rgba(147,197,253,.35);background:rgba(59,130,246,.12)}
 .chip.neutral{color:var(--muted);border-color:rgba(255,255,255,.18);background:rgba(255,255,255,.06)}
-/* Статус приёма (главная страница): ОТКРЫТА / ЗАКРЫТА */
-.chip.st{letter-spacing:.8px;font-size:11.5px;padding:5px 12px}
-.chip.st-open{color:#34d399;border-color:rgba(52,211,153,.55);background:rgba(52,211,153,.14);
-  box-shadow:0 0 18px rgba(52,211,153,.22)}
-.chip.st-closed{color:#fb7185;border-color:rgba(251,113,133,.55);background:rgba(251,113,133,.14);
-  box-shadow:0 0 18px rgba(251,113,133,.2)}
+/* Статус приёма (главная страница): ОТКРЫТА / ЗАКРЫТА — чёткий бейдж без свечения */
+.chip.st{letter-spacing:.4px;font-size:11.5px;padding:4px 11px;font-weight:700}
+.chip.st-open{color:var(--ok);border-color:rgba(74,222,147,.42);background:rgba(74,222,147,.12)}
+.chip.st-closed{color:var(--bad);border-color:rgba(232,119,140,.42);background:rgba(232,119,140,.12)}
 /* Тип заявки: Академия / Контракт (главная и вкладка «Заявки» в /ptd) */
 .chip.kind{font-weight:800;letter-spacing:.3px}
 .chip.kind-academy{color:#fcd34d;border-color:rgba(252,211,77,.5);background:rgba(245,158,11,.16)}

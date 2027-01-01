@@ -25,54 +25,61 @@
       <div class="brand-text">Center <em>· Evolve RP</em></div>
     </a>
     <nav class="land-nav">
-      <a class="tab land-nav-link" href="ptd/" title="LSPD OS — закрытый раздел департамента, вход для сотрудников">🛡 LSPD OS</a>
+      <a class="lspd-os-btn" href="ptd/" title="LSPD OS — закрытый раздел департамента, вход для сотрудников">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"
+             stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/>
+        </svg>
+        <span>LSPD OS</span>
+      </a>
     </nav>
   </header>
 
   <main class="content land-content">
 
-    <!-- Hero -->
-    <section class="glass card hero pop-in">
-      <span class="chip rank">Сервер Saint-Louis · Evolve RP</span>
-      <h1 class="grad-text">LSPD Center · Evolve RP (Saint-Louis)</h1>
-      <p class="hero-lead">
-        <b>LSPD — правоохранительное агентство штата Сент-Луис, отвечающее за поддержание
-        общественного порядка на территории города Лос-Сантос.</b>
-      </p>
-      <p class="hero-sub">
-        Департамент ведёт набор по двум независимым направлениям — <b>Контрактная служба</b>
-        (приём опытных сотрудников по контракту) и <b>Полицейская Академия</b> (обучение
-        новобранцев силами учебного отдела PTD). Выберите направление, проверьте требования
-        и подайте заявление онлайн.
-      </p>
-      <div class="land-stats land-stats-status">
-        <div class="land-stat land-stat-status">
-          <span class="land-stat-label">Контрактная служба</span>
-          <b id="statContract" class="land-stat-value">—</b>
-        </div>
-        <div class="land-stat land-stat-status">
-          <span class="land-stat-label">Полицейская Академия</span>
-          <b id="statAcademy" class="land-stat-value">—</b>
-        </div>
-      </div>
-      <div class="fb-toolbar hero-actions">
-        <a class="btn btn-primary shine" href="#contract">Контрактная служба <span class="arrow">→</span></a>
-        <a class="btn btn-primary shine" href="#academy">Полицейская Академия <span class="arrow">→</span></a>
-        <a class="btn btn-ghost" href="#status">Проверить статус заявки</a>
+    <!-- Hero: компактный тег, крупный заголовок и ровный текстовый блок -->
+    <section class="hero pop-in">
+      <span class="chip hero-tag">Сервер Saint-Louis · Evolve RP</span>
+      <h1 class="hero-title">LSPD Center · Evolve RP <span class="hero-title-loc">(Saint-Louis)</span></h1>
+      <div class="hero-lead">
+        <p><b>LSPD — правоохранительное агентство штата Сент-Луис, отвечающее за поддержание
+          общественного порядка на территории города Лос-Сантос.</b></p>
+        <p>Департамент ведёт набор по двум независимым направлениям — <b>Контрактная служба</b>
+          (приём опытных сотрудников по контракту) и <b>Полицейская Академия</b> (обучение
+          новобранцев силами учебного отдела PTD). Выберите направление, проверьте требования
+          и подайте заявление онлайн.</p>
       </div>
     </section>
 
     <!-- ================= Два независимых направления приёма ================= -->
-    <h2 class="section-title grad-text" id="apply">Приём в департамент</h2>
+    <div class="section-head">
+      <h2 class="section-title" id="apply">Приём в департамент</h2>
+      <a class="btn btn-ghost btn-sm status-link" href="#status">
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"
+             stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>
+        </svg>
+        Проверить статус заявки
+      </a>
+    </div>
     <div class="land-apply-grid">
 
       <!-- ---------- Раздел 1: Контрактная служба (по умолчанию ЗАКРЫТА) ---------- -->
       <section class="glass card land-app" id="contract" data-kind="contract">
         <div class="app-head">
           <h3>📄 Контрактная служба</h3>
-          <span class="chip st st-closed" data-role="badge">● ЗАКРЫТА</span>
+          <span class="chip st st-closed" data-role="badge">Закрыта</span>
         </div>
         <p class="muted app-desc" data-role="desc">Контрактная служба — приём опытных игроков по контракту. Форма подачи заявления откроется, когда руководство департамента включит набор.</p>
+
+        <!-- Действие прямо в карточке: открыто — кнопка подачи, закрыто — заблокированная кнопка -->
+        <div class="app-action">
+          <button class="btn btn-primary shine hidden" type="button" data-role="openBtn">Подать заявление <span class="arrow">→</span></button>
+          <div class="hidden" data-role="closed">
+            <button class="btn btn-locked" type="button" disabled>Приём закрыт</button>
+            <span class="app-action-note">Руководство приостановило набор по контракту — следите за объявлениями.</span>
+          </div>
+        </div>
 
         <div class="app-req">
           <span class="app-req-title">Требования для принятия на контрактную службу</span>
@@ -86,14 +93,6 @@
             <li>✔ Не иметь проблем с законом. <code>[отсутствие розыска и запрещённых веществ]</code></li>
           </ul>
         </div>
-
-        <!-- Приём закрыт: вместо формы — плашка (переключатель в /ptd) -->
-        <div class="land-closed hidden" data-role="closed">
-          <b>⏸ Приём заявлений на контрактную службу временно закрыт</b>
-          <span>Руководство департамента приостановило набор по контракту. Следите за объявлениями — кнопка подачи появится здесь снова.</span>
-        </div>
-
-        <button class="btn btn-primary shine hidden" type="button" data-role="openBtn">Подать заявление на контракт <span class="arrow">→</span></button>
 
         <form class="land-form hidden" data-role="form" autocomplete="off" novalidate>
           <!-- Поля формы рендерит landing.js по данным contract_form/current -->
@@ -128,9 +127,18 @@
       <section class="glass card land-app" id="academy" data-kind="academy">
         <div class="app-head">
           <h3>🎓 Полицейская Академия</h3>
-          <span class="chip st st-open" data-role="badge">● ОТКРЫТА</span>
+          <span class="chip st st-open" data-role="badge">Открыта</span>
         </div>
         <p class="muted app-desc" data-role="desc">Академия — обучение новобранцев: лекция, теория, арест и 10-55. Подайте заявление — руководство PTD рассмотрит анкету.</p>
+
+        <!-- Действие прямо в карточке: открыто — кнопка подачи, закрыто — заблокированная кнопка -->
+        <div class="app-action">
+          <button class="btn btn-primary shine hidden" type="button" data-role="openBtn">Подать заявление в Академию <span class="arrow">→</span></button>
+          <div class="hidden" data-role="closed">
+            <button class="btn btn-locked" type="button" disabled>Приём закрыт</button>
+            <span class="app-action-note">Набор в Академию приостановлен — следите за объявлениями.</span>
+          </div>
+        </div>
 
         <div class="app-req">
           <span class="app-req-title">Требования для вступления в Академию</span>
@@ -142,14 +150,6 @@
             <li>✔ Иметь действующие лицензии на управление наземным и воздушным транспортом, лицензию на оружие.</li>
           </ul>
         </div>
-
-        <!-- Приём закрыт: вместо формы — плашка (переключатель в /ptd) -->
-        <div class="land-closed hidden" data-role="closed">
-          <b>⏸ Приём заявлений в Полицейскую Академию временно закрыт</b>
-          <span>Руководство департамента приостановило набор. Следите за объявлениями — кнопка подачи появится здесь снова.</span>
-        </div>
-
-        <button class="btn btn-primary shine hidden" type="button" data-role="openBtn">Подать заявление в Академию <span class="arrow">→</span></button>
 
         <form class="land-form hidden" data-role="form" autocomplete="off" novalidate>
           <!-- Поля формы рендерит landing.js по данным academy_form/current -->
@@ -182,7 +182,7 @@
 
     <!-- ================= Проверка статуса заявки (оба направления) ================= -->
     <section id="status" class="glass card land-card pop-in">
-      <h2 class="grad-text">🔎 Статус вашей заявки</h2>
+      <h2>🔎 Статус вашей заявки</h2>
       <p class="muted" style="margin-bottom:12px">
         Введите игровой никнейм — покажем, куда подана заявка (<b>Академия</b> или <b>Контракт</b>),
         её статус и комментарий проверяющего.

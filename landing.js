@@ -218,7 +218,7 @@ function setupCard(root) {
     const open = form.open !== false;
     if (ui.desc && form.description) ui.desc.textContent = form.description;
     if (ui.badge) {
-      ui.badge.textContent = open ? "● ОТКРЫТА" : "● ЗАКРЫТА";
+      ui.badge.textContent = open ? "Открыта" : "Закрыта";
       ui.badge.className = `chip st ${open ? "st-open" : "st-closed"}`;
     }
     if (ui.closed) ui.closed.classList.toggle("hidden", open);
@@ -357,23 +357,10 @@ function setupCard(root) {
 }
 
 /* ============================================================
-   Загрузка обеих форм + статусы в шапке героя
+   Загрузка обеих форм приёма
    ============================================================ */
 let cards = [];
 const cardByKind = k => cards.find(c => c.kind === k);
-
-function updateStats(forms) {
-  const set = (id, form) => {
-    const el = document.getElementById(id);
-    if (!el) return;
-    if (!form) { el.textContent = "—"; return; }
-    const open = form.open !== false;
-    el.textContent = open ? "Открыта" : "Закрыта";
-    el.style.color = open ? "var(--ok)" : "var(--bad)";
-  };
-  set("statContract", forms.contract);
-  set("statAcademy", forms.academy);
-}
 
 async function loadForms() {
   try {
@@ -381,7 +368,6 @@ async function loadForms() {
     // Сервер отдаёт обе формы (forms); форма Академии продублирована в form — совместимость
     const forms = res?.forms || (res?.form ? { academy: res.form } : {});
     for (const key of Object.keys(forms)) cardByKind(key)?.setForm(forms[key]);
-    updateStats(forms);
   } catch (ex) {
     console.error("Формы заявлений:", ex?.code || ex?.message || ex);
     cards.forEach(c => {
@@ -457,4 +443,11 @@ initSparkles();
 cards = [...document.querySelectorAll(".land-app[data-kind]")].map(setupCard);
 initStatusCheck();
 loadForms();
+
+/* Компактная кнопка «Проверить статус заявки»: плавный переход и фокус в поле ника */
+document.querySelectorAll('a[href="#status"]').forEach(link => {
+  link.addEventListener("click", () => {
+    setTimeout(() => document.getElementById("sf_nick")?.focus({ preventScroll: true }), 320);
+  });
+});
 
