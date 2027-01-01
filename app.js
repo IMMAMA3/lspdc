@@ -282,6 +282,14 @@ const PREFIX_DEFAULT = {
   curator:           { text: POSITIONS.curator.title,           icon: "king",     color: "#FCD34D", from: "#F59E0B", to: "#C99A3C", glow: 55, shine: true,  pulse: true },
   developer:         { text: POSITIONS.developer.title,         icon: "terminal", color: "#FFFFFF", from: "#7C3AED", to: "#DB2777", glow: 70, shine: true,  pulse: true },
 };
+/* Готовые пресеты (цвет текста + градиент фона) для редактора префиксов */
+const PREFIX_PRESETS = [
+  { key: "gold",    label: "Золотой",            color: "#FCD34D", from: "#F59E0B", to: "#C99A3C" },
+  { key: "violet",  label: "Неоново-фиолетовый", color: "#E9D5FF", from: "#8B5CF6", to: "#DB2777" },
+  { key: "police",  label: "Полицейский синий",  color: "#BFDBFE", from: "#2563EB", to: "#0EA5E9" },
+  { key: "emerald", label: "Изумрудный",         color: "#A7F3D0", from: "#10B981", to: "#047857" },
+  { key: "red",     label: "Красный",            color: "#FECDD3", from: "#E11D48", to: "#7F1D1D" },
+];
 const HEX6 = /^#[0-9A-Fa-f]{6}$/;
 const pfxHex = (v, fallback) => (HEX6.test(String(v ?? "").trim()) ? String(v).trim().toUpperCase() : fallback);
 const pfxNum = (v, fallback, min = 0, max = 100) => {
@@ -1033,19 +1041,27 @@ function renderView() {
   if (!S.inApp) return;
   const v = document.getElementById("views");
   v.className = "content view-anim";
-  if (S.view === "dash")     { v.innerHTML = viewDash(); bindDash(); }
-  if (S.view === "reports")  { v.innerHTML = viewReports(); bindReports(); }
-  if (S.view === "fill")     { v.innerHTML = viewFill(); bindFill(); }
-  if (S.view === "payroll")  { v.innerHTML = viewPayroll(); bindPayroll(); }
-  if (S.view === "cadets")   v.innerHTML = viewCadets();
-  if (S.view === "staff")    { v.innerHTML = viewPtd(); bindPtd(); }
-  if (S.view === "logs")     { v.innerHTML = viewLogs(); bindLogs(); }
-  if (S.view === "builder")  { v.innerHTML = viewBuilder(); bindBuilder(); }
-  if (S.view === "users")    { v.innerHTML = viewUsers(); bindUsers(); }
-  if (S.view === "academy")  { v.innerHTML = viewAcademy(); bindAcademy(); }
-  if (S.view === "academy_form") { v.innerHTML = viewAcademyForm(); bindAcademyForm(); }
-  if (S.view === "rbac")     { v.innerHTML = viewRbac(); bindRbac(); }
-  if (S.view === "prefixes") { v.innerHTML = viewPrefixes(); bindPrefixes(); }
+  try {
+    if (S.view === "dash")     { v.innerHTML = viewDash(); bindDash(); }
+    if (S.view === "reports")  { v.innerHTML = viewReports(); bindReports(); }
+    if (S.view === "fill")     { v.innerHTML = viewFill(); bindFill(); }
+    if (S.view === "payroll")  { v.innerHTML = viewPayroll(); bindPayroll(); }
+    if (S.view === "cadets")   v.innerHTML = viewCadets();
+    if (S.view === "staff")    { v.innerHTML = viewPtd(); bindPtd(); }
+    if (S.view === "logs")     { v.innerHTML = viewLogs(); bindLogs(); }
+    if (S.view === "builder")  { v.innerHTML = viewBuilder(); bindBuilder(); }
+    if (S.view === "users")    { v.innerHTML = viewUsers(); bindUsers(); }
+    if (S.view === "academy")  { v.innerHTML = viewAcademy(); bindAcademy(); }
+    if (S.view === "academy_form") { v.innerHTML = viewAcademyForm(); bindAcademyForm(); }
+    if (S.view === "rbac")     { v.innerHTML = viewRbac(); bindRbac(); }
+    if (S.view === "prefixes") { v.innerHTML = viewPrefixes(); bindPrefixes(); }
+  } catch (ex) {
+    /* Ошибка рендера одного раздела не должна выглядеть как «кнопка не работает» */
+    console.error("Рендер раздела «" + S.view + "»:", ex);
+    v.innerHTML = `<div class="page-head"><h2 class="grad-text">Раздел недоступен</h2></div>
+      <div class="glass empty">Не удалось открыть раздел «${esc(S.view)}».<br>
+      Обновите страницу (F5). Если ошибка повторяется — сообщите Developer.</div>`;
+  }
 }
 /* ---------- Статусы / роутер-хелперы ---------- */
 const STATUS_RU = { pending: "На рассмотрении", approved: "Одобрен", rejected: "Отклонён" };
