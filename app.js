@@ -24,8 +24,19 @@ const LOGS_FALLBACK_URL = String(firebaseConfig?.proxyFallbackUrl || "").trim().
    клиент хранит и передаёт idToken/refreshToken/localId (lspd_auth_v1),
    сервер обновляет токен при истечении и сам пишет uids/{localId} → userId. */
 const AUTH_KEY = "lspd_auth_v1";
+/* Долгоживущий токен сессии (30 дней) — переживает истечение Firebase-токена
+   и смену анонимного сеанса: по нему сервер восстанавливает привязку uids. */
+const SESSION_TOKEN_KEY = "lspd_session_token_v1";
+/* Устаревшие/конфликтующие ключи, которые чистим при входе */
+const LEGACY_AUTH_KEYS = ["lspd_session", "lspd_session_v1", "lspd_token", "lspd_user", "lspd_profile", "token", "auth"];
+const AUTH_GRACE_MS = 3000; // окно «свежего логина»: ошибки 401 в нём игнорируются
 const loadAuth = () => { try { return JSON.parse(localStorage.getItem(AUTH_KEY) || "null") || null; } catch { return null; } };
 const saveAuth = a => { try { a ? localStorage.setItem(AUTH_KEY, JSON.stringify(a)) : localStorage.removeItem(AUTH_KEY); } catch { } };
+const loadSessionToken = () => { try { return localStorage.getItem(SESSION_TOKEN_KEY) || ""; } catch { return ""; } };
+const saveSessionToken = t => { try { t ? localStorage.setItem(SESSION_TOKEN_KEY, String(t)) : localStorage.removeItem(SESSION_TOKEN_KEY); } catch { } };
+const clearLegacyAuthKeys = () => {
+  try { LEGACY_AUTH_KEYS.forEach(k => localStorage.removeItem(k)); } catch { }
+};
 const sleepMs = ms => new Promise(r => setTimeout(r, ms));
 
 async function dbCall(body, { timeout = 8000, retries = 2 } = {}) {
@@ -36,7 +47,9 @@ async function dbCall(body, { timeout = 8000, retries = 2 } = {}) {
         fetch(DB_URL, {
           method: "POST",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify({ ...body, auth: loadAuth() }),
+          // долгоживущий токен прикладываем к КАЖДОМУ запросу — сервер сам
+          // восстановит привязку uids, если анонимная сессия сменилась
+          body: JSON.stringify({ ...body, session: body.session || loadSessionToken(), auth: loadAuth() }),
         }),
         new Promise((_, rej) => setTimeout(() =>
           rej(Object.assign(new Error("Сервер долго отвечает."), { code: "deadline-exceeded" })), timeout)),
@@ -44,6 +57,8 @@ async function dbCall(body, { timeout = 8000, retries = 2 } = {}) {
       if ([502, 503, 504].includes(resp.status) && i < retries) { await sleepMs(700); continue; }
       const json = await resp.json().catch(() => ({ ok: false, code: "internal", message: "Некорректный ответ сервера" }));
       if (json.auth) saveAuth(json.auth); // сервер мог обновить токен сессии
+      if (json.session) saveSessionToken(json.session); // продлённый токен на 30 дней
+      if (json.data?.session) saveSessionToken(json.data.session); // login / sessionCheck
       if (!json.ok) throw Object.assign(new Error(json.message || "Ошибка базы"), { code: json.code || "internal" });
       return json.data;
     } catch (e) {
@@ -113,6 +128,11 @@ const S = {
   ptd: { rows: [], status: "idle", error: null, loadedAt: 0, q: "", rankSel: "" }, // состав PTD (кэш Google Таблицы)
   logs: { rows: [], status: "idle", error: null, loadedAt: 0, page: 1, q: "", typeSel: "" }, // живой журнал LSPD
   view: "dash", inApp: false,
+  /* Авторизация: окно свежего логина и счётчик 401 (см. guardSession) */
+  authGraceUntil: 0,   // до этого времени 401 не выкидывает и не пугает тостом
+  authFailures: 0,     // подряд идущие «сессия не найдена»
+  sessionOk: false,    // сессия подтверждена сервером (sessionCheck/login)
+  sessionReady: false, // вход завершён, можно грузить данные
   matrix: null,   // матрица прав должностей (rbac/roles.matrix)
   acForms: { academy: null, contract: null }, // две независимые формы заявлений (конструктор)
   rbac: null,     // метаданные RBAC от сервера (positions/perms)
@@ -295,27 +315,43 @@ function initAuth() {
     submit.disabled = true;
     submit.innerHTML = "⏳ Вход...";
     try {
-      // Сброс зависших/битых старых сессий перед ручным входом
+      /* 1. Чистим конфликтующие старые ключи и сессию перед новым входом */
+      stopPolling();
+      clearLegacyAuthKeys();
       localStorage.removeItem(SESSION_KEY);
+      saveSessionToken(null);
       S.sessionId = null;
       S.profile = null;
+      S.sessionOk = false;
+      S.authFailures = 0;
+
       // Мобильные клавиатуры часто добавляют пробел после автоподстановки — обрезаем
       const login = document.getElementById("loginLogin").value.trim();
       const pass = document.getElementById("loginPass").value.trim();
-      // Этап 1: подключение (на кнопке видно, если застряло)
       submit.innerHTML = "🔌 Подключение...";
-      // Этап 2: сервер сам ищет пользователя, сверяет хэш и связывает сессию с профилем
       submit.innerHTML = "🔎 Проверка данных...";
-      const profile = await dbCall({ op: "login", login, pass }, { timeout: 8000 });
-      if (!profile) throw Object.assign(new Error("Неверный логин или пароль."), { code: "WRONG_CREDS" });
-      // Сессия записывается гарантированно и синхронно — мгновенный вход в кабинет
+
+      /* 2. Сервер проверяет пароль, пишет nickname/login/role в токен,
+            связывает uids и возвращает профиль + session (30 дней) */
+      const profile = await dbCall({ op: "login", login, pass }, { timeout: 10000, retries: 0 });
+      if (!profile?.id) throw Object.assign(new Error("Неверный логин или пароль."), { code: "WRONG_CREDS" });
+
+      /* 3. Сначала ГАРАНТИРОВАННО сохраняем сессию (sync localStorage) ... */
       localStorage.setItem(SESSION_KEY, profile.id);
+      if (profile.session) saveSessionToken(profile.session);
       S.sessionId = profile.id;
       S.profile = profile;
       S.matrix = profile.matrix || S.matrix; // сервер уже прислал актуальную матрицу
-      toast(`Добро пожаловать, ${profile.name}!`, "ok");
-      enterApp();
-      startPolling();
+      S.sessionOk = true;
+      S.sessionReady = true;
+      /* ... и только потом разрешаем фоновые запросы: 3 секунды после логина
+         ответ 401 не приводит к выходу (защита от гонки/прогрева Firestore) */
+      S.authGraceUntil = Date.now() + AUTH_GRACE_MS;
+      S.authFailures = 0;
+
+      toast(`Добро пожаловать, ${profile.nickname || profile.name}!`, "ok");
+      enterApp();                       // интерфейс рисуем из уже полученного профиля
+      startPolling({ delay: 400 });     // данные — следующим тиком, не в том же кадре
     } catch (ex) {
       const msg = ex?.message || "Ошибка входа.";
       err.hidden = false;
@@ -331,15 +367,56 @@ function initAuth() {
 /* ---------- Распознавание сетевых/правовых сбоев убрано: ошибки приходят
    с сервера уже готовыми русскими сообщениями (api/db.js) ---------- */
 
+/* ---------- Сессия: проверка/самовосстановление и защита от ложных 401 ---------- */
+
+/* Проверка сессии по долгоживущему токену (аналог /api/auth/me).
+   Восстанавливает привязку uids, если анонимный сеанс Firebase сменился. */
+async function sessionCheck() {
+  const token = loadSessionToken();
+  if (!token) return false;
+  try {
+    const p = await dbCall({ op: "sessionCheck", session: token }, { timeout: 8000, retries: 1 });
+    if (!p?.id) return false;
+    S.profile = { ...(S.profile || {}), ...p };
+    S.sessionId = p.id;
+    try { localStorage.setItem(SESSION_KEY, p.id); } catch { }
+    if (p.matrix) S.matrix = p.matrix;
+    S.sessionOk = true;
+    S.authFailures = 0;
+    if (!S.inApp) enterApp();
+    return true;
+  } catch { return false; }
+}
+
+/* Единая точка обработки «сессия не найдена».
+   Возвращает true, если ошибку нужно ПРОИГНОРИРОВАТЬ (сессия жива/ещё прогревается). */
+async function guardSession(ex) {
+  if (ex?.code !== "unauthenticated") return true;      // не про сессию
+  if (!S.sessionReady) return true;                     // инициализация ещё идёт
+  if (Date.now() < S.authGraceUntil) return true;       // окно свежего логина (3 с)
+  const healed = await sessionCheck();                  // токен на 30 дней может всё починить
+  if (healed) return true;
+  S.authFailures += 1;
+  if (S.authFailures < 2) return true;                  // одиночный сбой не выкидывает
+  toast("Сессия истекла. Войдите заново.", "bad");
+  doLogout();
+  return false;
+}
+
 function doLogout() {
   stopPolling(); // опрос сервера прежнего пользователя останавливаем
   saveAuth(null); // анонимная сессия Firebase (токены) больше не нужна
+  saveSessionToken(null); // долгоживущий токен тоже сбрасываем
   appRendered = false; // следующий вход перерисует интерфейс с нуля
   S.sessionId = null;
   S.profile = null;
   S.reports = [];
   S.academy = [];
   S.reportsLoaded = false;
+  S.sessionOk = false;
+  S.sessionReady = false;
+  S.authFailures = 0;
+  S.authGraceUntil = 0;
   S.view = "dash"; // экран входа живёт по адресу /ptd
   localStorage.removeItem(SESSION_KEY);
   syncUrl(true);
@@ -467,9 +544,14 @@ const applyUsers = users => {
       if (S.view === "users") updateUsersTable(); // фоновый список сотрудников справа
       return;
     } else if (S.profile || S.inApp) {
-      // Сессия есть, но профиль не найден (аккаунт удалён разработчиком)
-      toast("Ваш аккаунт был удалён", "bad");
-      doLogout();
+      // Профиль не найден: сначала проверяем сессию (мог поменяться anon-сеанс),
+      // и только если токен не спас — считаем аккаунт удалённым
+      if (S.sessionOk || Date.now() < S.authGraceUntil) return;
+      sessionCheck().then(ok => {
+        if (ok) return;
+        toast("Ваш аккаунт был удалён", "bad");
+        doLogout();
+      });
       return;
     }
   }
@@ -495,6 +577,8 @@ async function pollNow() {
   if (!S.inApp || pollBusy) return;
   // Фоновая вкладка не грузит сеть/батарею: при возврате — мгновенный опрос
   if (typeof document !== "undefined" && document.hidden) return;
+  // Пока идёт «окно свежего логина» — не долбим сервер и не рискуем ложным 401
+  if (Date.now() < S.authGraceUntil) return;
   pollBusy = true;
   try {
     const [usersR, balR, histR] = await Promise.allSettled([
@@ -503,11 +587,14 @@ async function pollNow() {
       dbCall({ op: "list", col: "history", limit: 200, sort: { field: "at", desc: true } }),
     ]);
 
-    if (usersR.status === "fulfilled") applyUsers(usersR.value);
-    else {
+    if (usersR.status === "fulfilled") {
+      applyUsers(usersR.value);
+      S.authFailures = 0; // успешный опрос подтверждает сессию
+    } else {
       const ex = usersR.reason;
       console.error("Ошибка загрузки сотрудников:", ex?.code || ex?.message || ex);
-      if (ex?.code === "unauthenticated") { toast("Сессия истекла. Войдите заново.", "bad"); doLogout(); return; }
+      const keepGoing = await guardSession(ex);
+      if (!keepGoing) return;
     }
     if (!S.inApp) return; // вышли из аккаунта во время опроса
 
@@ -523,7 +610,8 @@ async function pollNow() {
     } catch (ex) {
       console.error("Ошибка загрузки отчётов:", ex?.code || ex?.message || ex);
       S.reportsLoaded = true;
-      if (ex?.code === "unauthenticated") { toast("Сессия истекла. Войдите заново.", "bad"); doLogout(); return; }
+      const keepGoing = await guardSession(ex);
+      if (!keepGoing) return;
     }
 
     // Метаданные (форма, выплаты, интеграции) — раз в минуту, не каждый тик
@@ -544,15 +632,17 @@ async function pollNow() {
     safeRenderView(); // полный рендер — только если пользователь не в форме/вводе
   } catch (ex) {
     console.error("Ошибка опроса сервера:", ex?.code || ex?.message || ex);
-    if (ex?.code === "unauthenticated") { toast("Сессия истекла. Войдите заново.", "bad"); doLogout(); }
+    await guardSession(ex);
   } finally {
     pollBusy = false;
   }
 }
 
-function startPolling() {
+function startPolling({ delay = 0 } = {}) {
   if (pollTimer) return;
-  pollNow();
+  // Первый тик — с задержкой после логина, чтобы не соревноваться с записью сессии
+  if (delay > 0) setTimeout(() => { if (!pollTimer) pollNow(); }, delay);
+  else pollNow();
   pollTimer = setInterval(pollNow, POLL_MS);
   // Вернулись на вкладку — сразу свежие данные (без ожидания тика)
   if (typeof document !== "undefined" && !startPolling._vis) {
@@ -2493,11 +2583,17 @@ document.getElementById("drawerOverlay").onclick = closeMobileNav;
    экран авторизации полностью пропускается, поверх висит оверлей подключения. */
 if (S.sessionId) {
   S.inApp = true;
+  S.sessionReady = true;
+  S.authGraceUntil = Date.now() + AUTH_GRACE_MS; // первые секунды не выкидываем из системы
   document.getElementById("authScreen").classList.add("hidden");
   document.getElementById("appScreen").classList.remove("hidden");
   document.getElementById("btnLogout").onclick = doLogout;
   showBootOverlay();
-  startPolling(); // опрос подтянет профиль/данные и вызовет enterApp (снимет оверлей)
+  /* Сначала подтверждаем сессию по 30-дневному токену (и лечим привязку uids,
+     если анонимный сеанс Firebase сменился), затем запускаем опрос данных. */
+  sessionCheck()
+    .then(ok => { if (ok) enterApp(); })
+    .finally(() => startPolling({ delay: 200 }));
 }
 
 
