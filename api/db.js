@@ -661,6 +661,7 @@ async function opStaffUpdate(se, db, body) {
   if (body.role !== undefined || body.position !== undefined) {
     const role = String(body.role || body.position);
     if (!POSITIONS[role]) return errRes("invalid-argument", "Неизвестная должность.");
+    if (id === (se.userId || "")) return deny("Нельзя изменить собственную должность — попросите руководство или Developer.");
     if (role === "developer" && !dev) return deny("Назначить разработчика может только разработчик.");
     if (!dev && POSITIONS[role].level >= levelOf(p)) return deny("Нельзя назначить должность не ниже своей.");
     patch.position = role;
@@ -759,6 +760,7 @@ async function opUpdate(se, db, body) {
   const p = se.profile, me = se.userId || "";
   if (col === "users") {
     if (!isDev(p)) return deny("Изменять аккаунты может только разработчик.");
+    return opStaffUpdate(se, db, { id, ...data, role: data.position || data.role });
   } else if (col === "form") {
     if (!legacyPerm(p, "build_forms")) return deny("Нет доступа к конструктору форм.");
   } else if (col === "payouts") {
@@ -1297,6 +1299,7 @@ async function opMigrateRbac(se, db) {
 const OPS = {
   login: opLogin, registerDev: opRegisterDev, setupStatus: opSetupStatus,
   list: opList, get: opGet, set: opSet, add: opAdd, update: opUpdate, delete: opDelete,
+  staffCreate: opStaffCreate, staffUpdate: opStaffUpdate,
   review: opReview, deduct: opDeduct,
   academyCaptcha: opAcademyCaptcha, academyApply: opAcademyApply, academyStatus: opAcademyStatus,
   academyList: opAcademyList, academyReview: opAcademyReview,
