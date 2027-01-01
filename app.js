@@ -282,7 +282,7 @@ const PREFIX_DEFAULT = {
   commander:         { text: POSITIONS.commander.title,         icon: "bolt",     color: "#C4B5FD", from: "#8B5CF6", to: "#6D28D9", glow: 30, shine: false, pulse: false },
   assistant_curator: { text: POSITIONS.assistant_curator.title, icon: "cup",      color: "#F0ABFC", from: "#D946EF", to: "#A855F7", glow: 45, shine: true,  pulse: false },
   curator:           { text: POSITIONS.curator.title,           icon: "king",     color: "#FCD34D", from: "#F59E0B", to: "#C99A3C", glow: 55, shine: true,  pulse: true },
-  developer:         { text: POSITIONS.developer.title,         icon: "terminal", color: "#FFFFFF", from: "#7C3AED", to: "#DB2777", glow: 70, shine: true,  pulse: true },
+  developer:         { text: POSITIONS.developer.title,         icon: "terminal", color: "#E6EAF2", from: "#6F55B8", to: "#9C5480", glow: 70, shine: true,  pulse: true },
 };
 /* Готовые пресеты (цвет текста + градиент фона) для редактора префиксов */
 const PREFIX_PRESETS = [
@@ -332,19 +332,22 @@ const prefixOf = pos => (S.prefixes && S.prefixes[pos]) || PREFIX_DEFAULT[pos] |
 
 const pfxIcon = (name, cls = "pfx-ico") =>
   `<svg class="${cls}" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor"
-    stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${PREFIX_ICONS[name] || PREFIX_ICONS.shield}</svg>`;
+    stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${PREFIX_ICONS[name] || PREFIX_ICONS.shield}</svg>`;
 
-/* Бейдж должности: цвет текста, градиент фона, иконка, свечение, блик */
+/* HD-бейдж должности: матовая подложка в цвет роли, чёткая рамка 1px,
+   внутренний верхний блик и еле заметное внешнее свечение (не более ~18%).
+   Никаких blur/filter/text-shadow — текст и иконка остаются максимально резкими. */
 function prefixBadge(pos, cfg, { cls = "", lg = false } = {}) {
   const p = cfg || prefixOf(pos);
   if (!p) return "";
   const glow = pfxNum(p.glow, 0);
-  const shadow = glow > 0
-    ? `box-shadow:0 0 ${Math.round(6 + glow * 0.24)}px ${hexToRgba(p.from, 0.16 + glow * 0.0042)},` +
-      `0 0 ${Math.round(14 + glow * 0.36)}px ${hexToRgba(p.to, 0.1 + glow * 0.003)};`
+  const halo = glow > 0
+    ? `, 0 0 ${Math.round(4 + glow * 0.08)}px ${hexToRgba(p.from, 0.04 + glow * 0.0012)}`
     : "";
-  const style = `color:${p.color};border-color:${hexToRgba(p.color, 0.5)};` +
-    `background:linear-gradient(120deg,${hexToRgba(p.from, 0.34)},${hexToRgba(p.to, 0.2)});${shadow}`;
+  const style = `color:${p.color};` +
+    `border-color:${hexToRgba(p.color, 0.4)};` +
+    `background:linear-gradient(180deg,${hexToRgba(p.from, 0.24)},${hexToRgba(p.to, 0.13)});` +
+    `box-shadow:inset 0 1px 0 rgba(255,255,255,.15)${halo};`;
   const classes = ["chip", "pos", "pfx", p.pulse ? "pfx-pulse" : "", p.shine ? "pfx-shine" : "", lg ? "pfx-lg" : "", cls]
     .filter(Boolean).join(" ");
   return `<span class="${classes}" style="${style}">${pfxIcon(p.icon)}<span class="pfx-text">${esc(p.text)}</span></span>`;
@@ -3025,7 +3028,7 @@ function viewPrefixes() {
         <label class="check-row"><input type="checkbox" id="pfxShine" ${cur.shine ? "checked" : ""}> Переливающийся блик</label>
         <label class="check-row"><input type="checkbox" id="pfxPulse" ${cur.pulse ? "checked" : ""}> Пульсация свечения</label>
       </div>
-      <div class="hint">Настройки применяются ко всему сайту сразу после сохранения: шапка профиля, «Состав и доступы», отчёты и модальные окна.</div>
+      <div class="hint">HD-стиль: матовая подложка в цвет роли, рамка 1px, внутренний блик и свечение не более ~18%. Блик срабатывает только при наведении — в покое интерфейс статичен. Применяется сразу: капсула профиля, «Состав отдела», «Состав и доступы», отчёты и модальные окна.</div>
     </div>
     <div class="glass card pfx-preview-card">
       <b>Живое превью</b>

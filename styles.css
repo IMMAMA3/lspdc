@@ -1,26 +1,26 @@
 /* ============ LSPD Center — tactical glass UI (LSPD OS) ============ */
 :root{
-  /* Глубокая тактическая палитра */
-  --bg:#070B14;
-  --panel:#0D1322;
-  --panel-2:#111A2E;
-  --ink:#EAF0FF;
-  --muted:#8C9BBF;
+  /* Спокойная графитовая палитра (Eye-Comfort Dark) — без ослепляющего белого */
+  --bg:#111318;
+  --panel:#161922;
+  --panel-2:#1A1E27;
+  --ink:#E2E8F0;
+  --muted:#8B93A7;
   --blue:#3B82F6;
-  --blue-neon:#4DA3FF;
-  --violet:#8B5CF6;
-  --cyan:#22D3EE;
-  --gold:#F5C66B;
-  --gold-deep:#C99A3C;
-  --ok:#34D399;
-  --bad:#FB7185;
-  --glass:rgba(255,255,255,.045);
-  --glass-2:rgba(255,255,255,.075);
-  --stroke:rgba(255,255,255,.08);
-  --stroke-2:rgba(255,255,255,.16);
-  --r:18px;
-  --shadow:0 18px 44px rgba(2,6,23,.5);
-  --shadow-glow:0 0 0 1px rgba(77,163,255,.18), 0 18px 40px rgba(2,6,23,.55);
+  --blue-neon:#5C93E8;
+  --violet:#8B7CD8;
+  --cyan:#5CC8DC;
+  --gold:#D8B46A;
+  --gold-deep:#B08D45;
+  --ok:#4ADE93;
+  --bad:#E8778C;
+  --glass:rgba(255,255,255,.035);
+  --glass-2:rgba(255,255,255,.06);
+  --stroke:rgba(255,255,255,.075);
+  --stroke-2:rgba(255,255,255,.14);
+  --r:16px;
+  --shadow:0 14px 32px rgba(6,8,12,.45);
+  --shadow-glow:0 0 0 1px rgba(92,147,232,.14), 0 14px 30px rgba(6,8,12,.5);
   --ease:cubic-bezier(.2,.9,.3,1);
 }
 *{box-sizing:border-box;margin:0;padding:0}
@@ -30,6 +30,9 @@ body{
   color:var(--ink);
   background:var(--bg);
   overflow-x:hidden;
+  -webkit-font-smoothing:antialiased;
+  -moz-osx-font-smoothing:grayscale;
+  text-rendering:optimizeLegibility;
 }
 ::selection{background:rgba(139,92,246,.45)}
 .hidden{display:none!important}
@@ -39,33 +42,26 @@ html,body{overflow-x:clip}
 html{scroll-padding-top:120px}
 .muted{color:var(--muted)}
 .grad-text{
-  background:linear-gradient(92deg,#7dd3fc,#a78bfa 45%,#f0abfc);
+  background:linear-gradient(92deg,#93B4E0,#A9A0DF 48%,#C7A8D6);
   -webkit-background-clip:text;background-clip:text;color:transparent;
 }
 
-/* ---------- Фон: статичные градиентные пятна (без filter:blur — это дорого) ---------- */
+/* ---------- Фон: спокойный статичный графит (никаких постоянных анимаций) ---------- */
 .bg{position:fixed;inset:0;z-index:-2;background:
-  radial-gradient(1200px 700px at 70% -10%,#131c3f 0%,transparent 60%),
-  radial-gradient(900px 600px at 0% 100%,#0d2233 0%,transparent 55%),
+  radial-gradient(1100px 640px at 72% -12%,#171B24 0%,transparent 62%),
+  radial-gradient(880px 560px at 0% 104%,#141821 0%,transparent 58%),
   var(--bg);}
-.orb{position:absolute;border-radius:50%;opacity:.42;pointer-events:none;will-change:transform}
-.orb-1{width:46vw;height:46vw;left:-10vw;top:-12vw;background:radial-gradient(circle,#4338ca 0%,rgba(67,56,202,.35) 38%,transparent 68%);animation:drift1 26s ease-in-out infinite alternate}
-.orb-2{width:40vw;height:40vw;right:-8vw;top:20vh;background:radial-gradient(circle,#0891b2 0%,rgba(8,145,178,.3) 38%,transparent 68%);animation:drift2 32s ease-in-out infinite alternate}
-.orb-3{width:34vw;height:34vw;left:30vw;bottom:-14vw;background:radial-gradient(circle,#7c3aed 0%,rgba(124,58,237,.28) 38%,transparent 68%);animation:drift3 38s ease-in-out infinite alternate}
-@keyframes drift1{to{transform:translate(9vw,7vh) scale(1.15)}}
-@keyframes drift2{to{transform:translate(-7vw,-9vh) scale(.9)}}
-@keyframes drift3{to{transform:translate(6vw,-6vh) scale(1.1)}}
-.noise{position:absolute;inset:0;opacity:.05;background-image:radial-gradient(rgba(255,255,255,.7) .5px,transparent .5px);background-size:22px 22px}
+.orb{position:absolute;border-radius:50%;opacity:.16;pointer-events:none}
+.orb-1{width:46vw;height:46vw;left:-10vw;top:-12vw;background:radial-gradient(circle,#2A2F45 0%,rgba(42,47,69,.28) 38%,transparent 68%)}
+.orb-2{width:40vw;height:40vw;right:-8vw;top:20vh;background:radial-gradient(circle,#1B2C33 0%,rgba(27,44,51,.24) 38%,transparent 68%)}
+.orb-3{width:34vw;height:34vw;left:30vw;bottom:-14vw;background:radial-gradient(circle,#272338 0%,rgba(39,35,56,.26) 38%,transparent 68%)}
+.noise{position:absolute;inset:0;opacity:.035;background-image:radial-gradient(rgba(255,255,255,.6) .5px,transparent .5px);background-size:22px 22px}
 
-/* ---------- Блёстки ---------- */
+/* ---------- Блёстки: статичные точки без мерцания ---------- */
 .sparkles{position:fixed;inset:0;z-index:-1;pointer-events:none}
-.spark{position:absolute;width:4px;height:4px;border-radius:50%;
-  background:#fff;box-shadow:0 0 8px 2px rgba(255,255,255,.8);
-  opacity:0;animation:twinkle linear infinite}
-@keyframes twinkle{
-  0%,100%{opacity:0;transform:translateY(0) scale(.4)}
-  50%{opacity:.9;transform:translateY(-24px) scale(1)}
-}
+.spark{position:absolute;width:3px;height:3px;border-radius:50%;
+  background:rgba(226,232,240,.5);box-shadow:0 0 6px 1px rgba(226,232,240,.28);
+  opacity:.3;animation:none}
 
 /* ---------- Стекло (лёгкое: БЕЗ дорогого backdrop-filter на больших слоях) ---------- */
 /* Раньше у каждой карточки был blur(18px) — на слабых GPU это давало 20–30 FPS.
@@ -83,7 +79,7 @@ html{scroll-padding-top:120px}
 }
 /* Мягкое свечение наведения — только transform/opacity (композитор, 60+ FPS) */
 .glow-card{position:relative;transition:transform .25s var(--ease), box-shadow .25s var(--ease), border-color .25s var(--ease)}
-.glow-card:hover{transform:translate3d(0,-2px,0);border-color:rgba(77,163,255,.28);box-shadow:var(--shadow-glow)}
+.glow-card:hover{transform:translate3d(0,-1px,0);border-color:rgba(92,147,232,.24);box-shadow:var(--shadow-glow)}
 .card{padding:26px}
 .screen{min-height:100vh}
 
@@ -93,16 +89,18 @@ html{scroll-padding-top:120px}
 .brand-row{display:flex;align-items:center;gap:12px;flex:0 0 auto;white-space:nowrap}
 .badge-lspd{
   width:56px;height:56px;border-radius:16px;display:grid;place-items:center;
-  font-weight:800;letter-spacing:.5px;color:#fff;font-size:15px;
-  background:linear-gradient(135deg,#1d4ed8,#7c3aed 70%,#db2777);
-  box-shadow:0 10px 30px rgba(124,58,237,.45),inset 0 0 0 1px rgba(255,255,255,.25);
+  font-weight:800;letter-spacing:.5px;color:#EEF2F8;font-size:15px;
+  background:linear-gradient(135deg,#22439B,#5A44A8 70%,#8E3C6E);
+  box-shadow:0 8px 22px rgba(24,28,44,.55),inset 0 1px 0 rgba(255,255,255,.18);
   position:relative;overflow:hidden;
 }
 .badge-lspd.small{width:40px;height:40px;border-radius:12px;font-size:12px}
-.badge-lspd::after{content:"";position:absolute;inset:-40% -120%;
-  background:linear-gradient(105deg,transparent 40%,rgba(255,255,255,.55) 50%,transparent 60%);
-  animation:glint 4.5s ease-in-out infinite}
-@keyframes glint{0%,60%,100%{transform:translateX(-40%)}30%{transform:translateX(40%)}}
+/* Блик — только один раз при наведении (в покое статично) */
+.badge-lspd::after{content:"";position:absolute;inset:-40% -120%;opacity:0;
+  background:linear-gradient(105deg,transparent 42%,rgba(255,255,255,.28) 50%,transparent 58%);
+  transform:translateX(-40%)}
+.badge-lspd:hover::after{animation:glint .9s ease}
+@keyframes glint{from{transform:translateX(-40%)}to{transform:translateX(40%)}}
 .brand-text{font-size:22px;font-weight:800;letter-spacing:.4px}
 .brand-text em{font-style:normal;font-weight:500;color:var(--muted);font-size:13px}
 .auth-card{width:100%;text-align:left;display:grid;gap:14px}
@@ -140,11 +138,11 @@ html{scroll-padding-top:120px}
   transition:color .16s var(--ease), background .16s var(--ease), border-color .16s var(--ease), box-shadow .2s var(--ease);
 }
 .nav-btn:hover{color:var(--ink);background:var(--glass-2)}
-.nav-btn:focus-visible{outline:2px solid rgba(77,163,255,.65);outline-offset:2px}
+.nav-btn:focus-visible{outline:2px solid rgba(92,147,232,.65);outline-offset:2px}
 .nav-btn.active{
-  color:#fff;border-color:var(--stroke-2);
-  background:linear-gradient(120deg,rgba(59,130,246,.24),rgba(139,92,246,.24));
-  box-shadow:0 0 0 1px rgba(139,92,246,.16), 0 8px 22px rgba(99,102,241,.2);
+  color:var(--ink);border-color:var(--stroke-2);
+  background:rgba(255,255,255,.07);
+  box-shadow:0 0 0 1px rgba(255,255,255,.06);
 }
 .nav-ico{width:16px;height:16px;flex:0 0 auto;opacity:.92}
 .nav-chev{width:14px;height:14px;flex:0 0 auto;opacity:.55;transition:transform .2s var(--ease)}
@@ -157,8 +155,8 @@ html{scroll-padding-top:120px}
   position:absolute;top:calc(100% - 4px);left:50%;z-index:80;
   min-width:222px;padding:6px;display:grid;gap:2px;
   border-radius:14px;border:1px solid var(--stroke-2);
-  background:linear-gradient(165deg,rgba(20,28,50,.98),rgba(13,19,34,.98));
-  box-shadow:0 22px 48px rgba(2,6,23,.6), 0 0 0 1px rgba(77,163,255,.06);
+  background:linear-gradient(165deg,rgba(23,27,36,.98),rgba(18,21,28,.98));
+  box-shadow:0 18px 40px rgba(6,8,12,.55);
   opacity:0;visibility:hidden;pointer-events:none;
   transform:translateX(-50%) translateY(-6px);
   /* visibility НЕ анимируем: переключение мгновенное и не зависит от кадров */
@@ -172,45 +170,44 @@ html{scroll-padding-top:120px}
   cursor:pointer;white-space:nowrap;
   transition:background .14s ease, border-color .14s ease, color .14s ease;
 }
-.nav-menu-item:hover{background:rgba(77,163,255,.12);border-color:rgba(77,163,255,.22)}
-.nav-menu-item:focus-visible{outline:2px solid rgba(77,163,255,.65);outline-offset:-2px}
+.nav-menu-item:hover{background:rgba(255,255,255,.06);border-color:var(--stroke-2)}
+.nav-menu-item:focus-visible{outline:2px solid rgba(92,147,232,.65);outline-offset:-2px}
 .nav-menu-item.active{
-  color:#fff;background:linear-gradient(120deg,rgba(59,130,246,.22),rgba(139,92,246,.22));
+  color:var(--ink);background:rgba(255,255,255,.07);
   border-color:rgba(139,92,246,.35);
 }
 .nav-menu-ico{width:16px;height:16px;flex:0 0 auto;opacity:.8}
 
-/* ---------- Профиль справа: компактная капсула (User Pill) ---------- */
+/* ---------- Профиль справа: одна аккуратная капсула (User Pill) ---------- */
 .user-pill{position:relative;flex:0 0 auto;display:flex;align-items:center}
 .user-pill-btn{
-  display:flex;align-items:center;gap:9px;height:44px;padding:0 10px 0 4px;
-  border-radius:999px;border:1px solid rgba(255,255,255,.1);
-  background:rgba(255,255,255,.05);color:var(--ink);cursor:pointer;
+  display:flex;align-items:center;gap:9px;height:46px;padding:5px 12px 5px 6px;
+  border-radius:12px;border:1px solid rgba(255,255,255,.1);
+  background:rgba(255,255,255,.04);color:var(--ink);cursor:pointer;
   font:600 13px/1.1 "Segoe UI",sans-serif;white-space:nowrap;flex:0 0 auto;
   transition:background .18s var(--ease), border-color .18s var(--ease), box-shadow .18s var(--ease);
 }
-.user-pill-btn:hover{background:rgba(255,255,255,.08);border-color:rgba(255,255,255,.18)}
-.user-pill-btn:focus-visible{outline:2px solid rgba(77,163,255,.65);outline-offset:2px}
+.user-pill-btn:hover{background:rgba(255,255,255,.07);border-color:rgba(255,255,255,.16)}
+.user-pill-btn:focus-visible{outline:2px solid rgba(92,147,232,.6);outline-offset:2px}
 .user-pill.open .user-pill-btn{
-  border-color:rgba(77,163,255,.42);
-  box-shadow:0 0 0 1px rgba(77,163,255,.16), 0 12px 28px rgba(2,6,23,.5)
+  border-color:rgba(92,147,232,.4);
+  box-shadow:0 0 0 1px rgba(92,147,232,.14), 0 10px 24px rgba(6,8,12,.45)
 }
-/* Тактический аватар: ровные 36×36 (не сжимается), тёмно-синий градиент,
-   тонкая обводка под цвет должности и зелёный индикатор онлайна */
+/* Аватар: ровные 34×34 (shrink-0), мягкий тёмный градиент, тонкая рамка
+   под цвет должности и зелёная точка онлайна. Без text-shadow — чёткие буквы. */
 .user-avatar{
-  position:relative;width:36px;height:36px;flex:0 0 36px;
-  border-radius:11px;display:grid;place-items:center;
-  font:800 12.5px/1 "Segoe UI",sans-serif;letter-spacing:.4px;
-  color:var(--ua-ink,#EAF0FF);text-shadow:0 1px 3px rgba(2,6,23,.55);
-  background:linear-gradient(140deg,#101B33 0%,#17264A 52%,#22386A 100%);
+  position:relative;width:34px;height:34px;flex:0 0 34px;
+  border-radius:8px;display:grid;place-items:center;
+  font:700 11.5px/1 "Segoe UI",sans-serif;letter-spacing:.4px;
+  color:var(--ua-ink,#E2E8F0);
+  background:linear-gradient(150deg,#181C26 0%,#1F2534 55%,#2A3243 100%);
   box-shadow:
-    inset 0 0 0 1px rgba(255,255,255,.1),
-    0 0 0 1px var(--ua-from,#3B82F6),
-    0 6px 16px rgba(2,6,23,.45);
+    inset 0 1px 0 rgba(255,255,255,.12),
+    0 0 0 1px var(--ua-from,#3B82F6);
 }
 .user-avatar::after{
   content:"";position:absolute;right:-2px;bottom:-2px;width:9px;height:9px;border-radius:50%;
-  background:var(--ok);border:2px solid #0A1020;box-shadow:0 0 8px rgba(52,211,153,.9);
+  background:var(--ok);border:2px solid #12151C;
 }
 .user-pill-text{display:grid;gap:3px;line-height:1.1;text-align:left;min-width:0;max-width:186px}
 .user-pill-text b{
@@ -227,9 +224,9 @@ html{scroll-padding-top:120px}
 /* Выпадающее меню профиля: данные доступа + выход из системы */
 .user-menu{
   position:absolute;top:calc(100% + 10px);right:0;z-index:85;width:268px;padding:12px;
-  display:grid;gap:10px;border-radius:16px;border:1px solid var(--stroke-2);
-  background:linear-gradient(165deg,rgba(20,28,50,.98),rgba(13,19,34,.98));
-  box-shadow:0 26px 54px rgba(2,6,23,.62), 0 0 0 1px rgba(77,163,255,.06);
+  display:grid;gap:10px;border-radius:12px;border:1px solid var(--stroke-2);
+  background:linear-gradient(180deg,#191D26,#14171E);
+  box-shadow:0 20px 44px rgba(6,8,12,.6);
   opacity:0;visibility:hidden;pointer-events:none;transform:translateY(-6px);
   transition:opacity .16s var(--ease), transform .16s var(--ease);
 }
@@ -247,9 +244,9 @@ html{scroll-padding-top:120px}
   transition:background .16s var(--ease), border-color .16s var(--ease), color .16s var(--ease);
 }
 .user-menu-item:hover{background:rgba(255,255,255,.07);border-color:var(--stroke-2)}
-.user-menu-item:focus-visible{outline:2px solid rgba(77,163,255,.65);outline-offset:2px}
+.user-menu-item:focus-visible{outline:2px solid rgba(92,147,232,.65);outline-offset:2px}
 .user-menu-item.danger{color:#FECDD3}
-.user-menu-item.danger:hover{background:rgba(244,63,94,.16);border-color:rgba(244,63,94,.42);color:#fff}
+.user-menu-item.danger:hover{background:rgba(244,63,94,.16);border-color:rgba(244,63,94,.42);color:var(--ink)}
 /* Превью капсулы в редакторе «Дизайн префиксов» */
 .user-pill.preview .user-pill-btn{cursor:default}
 .user-pill.preview .user-pill-chev{display:none}
@@ -270,9 +267,9 @@ html{scroll-padding-top:120px}
 }
 .tab:hover{color:var(--ink);background:var(--glass-2)}
 .tab.active{
-  color:#fff;background:linear-gradient(120deg,rgba(59,130,246,.26),rgba(139,92,246,.26));
+  color:var(--ink);background:rgba(255,255,255,.07);
   border-color:var(--stroke-2);
-  box-shadow:0 0 0 1px rgba(139,92,246,.18), 0 10px 24px rgba(99,102,241,.22);
+  box-shadow:0 0 0 1px rgba(255,255,255,.06);
 }
 .tab.active::after{left:12px;right:12px;opacity:1}
 
@@ -283,21 +280,22 @@ html{scroll-padding-top:120px}
   font:600 14px/1 "Segoe UI",sans-serif;color:var(--ink);cursor:pointer;
   background:var(--glass-2);transition:.25s;position:relative;overflow:hidden;
 }
-.btn:hover{transform:translateY(-2px);box-shadow:0 10px 24px rgba(99,102,241,.28)}
+.btn:hover{transform:translateY(-1px);box-shadow:0 8px 18px rgba(24,28,44,.4)}
 .btn:active{transform:translateY(0)}
-.btn-primary{background:linear-gradient(120deg,#2563eb,#7c3aed 70%);border-color:transparent;
-  box-shadow:0 10px 26px rgba(99,102,241,.4)}
-.btn-ok{background:linear-gradient(120deg,#059669,#10b981);border-color:transparent}
-.btn-bad{background:linear-gradient(120deg,#e11d48,#f43f5e);border-color:transparent}
+.btn-primary{background:linear-gradient(120deg,#2B5CA8,#57489B 70%);border-color:transparent;
+  box-shadow:0 8px 20px rgba(24,28,44,.45)}
+.btn-ok{background:linear-gradient(120deg,#1D6B4F,#217A57);border-color:transparent}
+.btn-bad{background:linear-gradient(120deg,#8B2740,#A03850);border-color:transparent}
 .btn-ghost{background:transparent}
 .btn-icon{width:38px;height:38px;padding:0;border-radius:11px}
 .btn-sm{height:34px;padding:0 13px;font-size:12.5px;border-radius:11px}
 .btn-block{width:100%}
 .btn:disabled{opacity:.45;cursor:not-allowed;transform:none}
-.shine::before{content:"";position:absolute;inset:-40% -120%;
-  background:linear-gradient(105deg,transparent 42%,rgba(255,255,255,.4) 50%,transparent 58%);
-  transform:translateX(-60%);transition:none}
-.shine:hover::before{animation:glint 1.1s ease}
+/* Блик по кнопке — один раз при наведении, в покое статично */
+.shine::before{content:"";position:absolute;inset:-40% -120%;opacity:0;
+  background:linear-gradient(105deg,transparent 44%,rgba(255,255,255,.22) 50%,transparent 56%);
+  transform:translateX(-60%)}
+.shine:hover::before{animation:glint .9s ease}
 .arrow{transition:.25s}
 .btn:hover .arrow{transform:translateX(4px)}
 
@@ -306,14 +304,14 @@ html{scroll-padding-top:120px}
 .field>span{font-size:12px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.6px}
 input,select,textarea{
   width:100%;padding:11px 14px;border-radius:12px;color:var(--ink);font:inherit;
-  background:rgba(10,15,35,.45);border:1px solid var(--stroke);outline:none;transition:.25s;
+  background:rgba(13,16,22,.45);border:1px solid var(--stroke);outline:none;transition:.25s;
 }
 input,select{height:42px;padding-top:0;padding-bottom:0}
 textarea{min-height:96px;height:auto;resize:vertical}
-input:focus,select:focus,textarea:focus{border-color:rgba(139,92,246,.8);box-shadow:0 0 0 4px rgba(139,92,246,.16)}
-select option{background:#101735}
+input:focus,select:focus,textarea:focus{border-color:rgba(139,124,216,.55);box-shadow:0 0 0 3px rgba(139,124,216,.12)}
+select option{background:#1A1E27}
 .form-error{color:var(--bad);font-size:13px}
-.check-row{display:flex;align-items:center;gap:10px;font-size:14px;cursor:pointer;padding:9px 12px;border:1px solid var(--stroke);border-radius:12px;background:rgba(10,15,35,.3)}
+.check-row{display:flex;align-items:center;gap:10px;font-size:14px;cursor:pointer;padding:9px 12px;border:1px solid var(--stroke);border-radius:12px;background:rgba(13,16,22,.3)}
 .check-row:hover{border-color:var(--stroke-2)}
 .check-row input{width:17px;height:17px;accent-color:#8b5cf6}
 
@@ -358,7 +356,7 @@ td .sub{display:block;font-size:11.5px;color:var(--muted)}
 
 /* ---------- Отчёт: просмотр ответов ---------- */
 .qa{display:grid;gap:10px}
-.qa-item{border:1px solid var(--stroke);border-radius:14px;padding:12px 15px;background:rgba(10,15,35,.35)}
+.qa-item{border:1px solid var(--stroke);border-radius:14px;padding:12px 15px;background:rgba(13,16,22,.35)}
 .qa-item .q{font-size:12px;color:var(--muted);font-weight:600;letter-spacing:.4px}
 .qa-item .a{margin-top:3px;white-space:pre-wrap}
 
@@ -405,14 +403,10 @@ td .sub{display:block;font-size:11.5px;color:var(--muted)}
 .link-grad{color:#93c5fd;text-decoration:none;font-weight:600;border-bottom:1px dashed rgba(147,197,253,.45)}
 .link-grad:hover{color:#bfdbfe;border-bottom-color:#bfdbfe}
 
-/* ---------- Модальные окна ---------- */
+/* ---------- Модальные окна (без backdrop-filter: чётко и дёшево) ---------- */
 .modal-overlay{
   position:fixed;inset:0;z-index:100;display:grid;place-items:center;padding:20px;
-  background:rgba(4,7,18,.62);animation:fadeIn .18s ease;
-}
-/* blur только на десктопе и только на маленьком слое (модалка), не на странице */
-@media(min-width:768px){
-  .modal-overlay{backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px)}
+  background:rgba(10,12,17,.74);animation:fadeIn .18s ease;
 }
 .modal{width:min(620px,100%);max-height:86vh;overflow:auto;padding:24px;animation:popIn .22s var(--ease)}
 .modal h3{font-size:19px;margin-bottom:4px}
@@ -423,16 +417,16 @@ td .sub{display:block;font-size:11.5px;color:var(--muted)}
 /* ---------- Тосты (премиальные, без blur) ---------- */
 .toast-root{position:fixed;bottom:22px;right:22px;z-index:200;display:grid;gap:10px;max-width:min(420px,92vw)}
 .toast{
-  position:relative;padding:13px 18px 13px 22px;border-radius:14px;font-weight:700;font-size:13.5px;color:#fff;
-  border:1px solid rgba(255,255,255,.18);box-shadow:0 16px 40px rgba(2,6,23,.6);
-  background:linear-gradient(120deg,#2563EB,#7C3AED);
+  position:relative;padding:13px 18px 13px 22px;border-radius:12px;font-weight:600;font-size:13.5px;color:#EEF2F8;
+  border:1px solid rgba(255,255,255,.12);box-shadow:0 14px 32px rgba(6,8,12,.55);
+  background:linear-gradient(120deg,#2B4C86,#4A3F82);
   animation:toastIn .28s var(--ease);
   will-change:transform,opacity;
 }
 .toast::before{content:"";position:absolute;left:8px;top:50%;transform:translateY(-50%);
-  width:4px;height:60%;border-radius:4px;background:rgba(255,255,255,.85);box-shadow:0 0 12px rgba(255,255,255,.7)}
-.toast.ok{background:linear-gradient(120deg,#059669,#10B981)}
-.toast.bad{background:linear-gradient(120deg,#E11D48,#F43F5E)}
+  width:3px;height:58%;border-radius:3px;background:rgba(255,255,255,.6)}
+.toast.ok{background:linear-gradient(120deg,#1D6B4F,#217A57)}
+.toast.bad{background:linear-gradient(120deg,#8B2740,#A03850)}
 .toast.out{animation:toastOut .28s ease forwards}
 
 /* ---------- Анимации ---------- */
@@ -443,27 +437,25 @@ td .sub{display:block;font-size:11.5px;color:var(--muted)}
 @keyframes toastOut{to{opacity:0;transform:translateX(40px)}}
 .view-anim{animation:popIn .35s ease}
 
-/* ---------- Оверлей подключения при старте ---------- */
+/* ---------- Оверлей подключения при старте (без blur) ---------- */
 .boot-overlay{position:fixed;inset:0;z-index:50;display:grid;place-items:center;
-  background:rgba(2,6,23,.6);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);
+  background:rgba(12,14,19,.82);
   opacity:1;transition:opacity .25s ease}
 .boot-overlay.out{opacity:0;pointer-events:none}
 .boot-box{display:grid;justify-items:center;gap:16px;text-align:center}
-.boot-spinner{width:46px;height:46px;border-radius:50%;
-  background:conic-gradient(from 0deg,#3b82f6,#8b5cf6,#3b82f6);
+.boot-spinner{width:42px;height:42px;border-radius:50%;
+  background:conic-gradient(from 0deg,#5C93E8,#8B7CD8,#5C93E8);
   -webkit-mask:radial-gradient(farthest-side,transparent calc(100% - 5px),#000 calc(100% - 4px));
   mask:radial-gradient(farthest-side,transparent calc(100% - 5px),#000 calc(100% - 4px));
   animation:bootSpin 1s linear infinite}
 @keyframes bootSpin{to{transform:rotate(360deg)}}
-.boot-text{font-size:13.5px;font-weight:600;color:#cbd5e1;letter-spacing:.4px}
+.boot-text{font-size:13.5px;font-weight:600;color:#B9C2D4;letter-spacing:.4px}
 
 /* ---------- Состав PTD ---------- */
 .skel-row{display:grid;grid-template-columns:1.2fr .8fr 1.1fr .9fr .6fr .8fr;gap:14px;align-items:center;padding:15px 14px;border-bottom:1px solid var(--stroke)}
 .skel-row:last-child{border-bottom:none}
-.skel{display:block;height:14px;border-radius:8px;
-  background:linear-gradient(90deg,rgba(255,255,255,.06) 25%,rgba(255,255,255,.16) 50%,rgba(255,255,255,.06) 75%);
-  background-size:200% 100%;animation:skel 1.4s ease infinite}
-@keyframes skel{from{background-position:200% 0}to{background-position:-200% 0}}
+/* Скелетоны статичные: без бесконечного мерцания */
+.skel{display:block;height:14px;border-radius:8px;background:rgba(255,255,255,.07)}
 
 /* ---------- Адаптив шапки ---------- */
 @media(max-width:1280px){
@@ -490,13 +482,13 @@ td .sub{display:block;font-size:11.5px;color:var(--muted)}
 .m-tile{
   display:flex;align-items:center;gap:9px;padding:12px 12px;min-height:48px;
   border-radius:13px;border:1px solid var(--stroke-2);cursor:pointer;
-  background:rgba(10,15,35,.5);color:var(--muted);font-weight:700;font-size:13px;
+  background:rgba(13,16,22,.5);color:var(--muted);font-weight:700;font-size:13px;
   transition:color .16s var(--ease), background .16s var(--ease), border-color .16s var(--ease);white-space:nowrap
 }
 .m-tile:hover{color:var(--ink);background:var(--glass-2)}
 .m-tile.active{
-  color:#fff;background:linear-gradient(120deg,rgba(59,130,246,.4),rgba(139,92,246,.4));
-  border-color:rgba(139,92,246,.6);box-shadow:0 6px 20px rgba(99,102,241,.3)
+  color:var(--ink);background:rgba(255,255,255,.08);
+  border-color:var(--stroke-2)
 }
 
 /* Шапка на планшетах и телефонах (≤1024px): навигация уходит в бургер-меню,
@@ -541,7 +533,7 @@ td .sub{display:block;font-size:11.5px;color:var(--muted)}
   .table-wrap.cardify thead{display:none}
   .table-wrap.cardify tr{
     display:grid;grid-template-columns:1fr;gap:7px;padding:12px 14px;margin:0 0 10px;
-    border:1px solid var(--stroke);border-radius:16px;background:rgba(10,15,35,.4)
+    border:1px solid var(--stroke);border-radius:16px;background:rgba(13,16,22,.4)
   }
   .table-wrap.cardify td{
     display:flex;justify-content:space-between;align-items:center;gap:12px;
@@ -561,18 +553,18 @@ td .sub{display:block;font-size:11.5px;color:var(--muted)}
    ============================================================ */
 
 /* Шапка: тонкая светящаяся кромка снизу */
-.topbar{box-shadow:var(--shadow), inset 0 -1px 0 rgba(77,163,255,.14)}
+.topbar{box-shadow:var(--shadow), inset 0 -1px 0 rgba(92,147,232,.10)}
 .badge-lspd.small{box-shadow:0 8px 22px rgba(124,58,237,.4), inset 0 0 0 1px rgba(255,255,255,.22)}
 .brand-text{letter-spacing:.3px}
 
 /* Таблицы: аккуратные строки с мягким свечением при наведении */
 tbody tr{transition:background .16s ease, box-shadow .16s ease}
-tbody tr:hover{background:rgba(77,163,255,.05);box-shadow:inset 2px 0 0 var(--blue-neon)}
+tbody tr:hover{background:rgba(92,147,232,.05);box-shadow:inset 2px 0 0 var(--blue-neon)}
 
 /* Кнопки: премиальный отклик */
 .btn{transition:transform .18s var(--ease), box-shadow .18s var(--ease), background .18s var(--ease), border-color .18s var(--ease)}
 .btn:focus-visible,.tab:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{
-  outline:2px solid rgba(77,163,255,.65);outline-offset:2px
+  outline:2px solid rgba(92,147,232,.65);outline-offset:2px
 }
 
 /* Мобильные: карточки вместо таблиц + удобные тосты */
@@ -617,38 +609,46 @@ tbody tr:hover{background:rgba(77,163,255,.05);box-shadow:inset 2px 0 0 var(--bl
   .stat{padding:16px}
 }
 
-/* ---------- Должности PTD: премиальные бейджи с иконками и свечением ---------- */
-.chip.pos{border-width:1px;font-weight:800;letter-spacing:.2px;padding:4px 11px;
-  transition:transform .18s var(--ease), box-shadow .18s var(--ease)}
-.chip.pos:hover{transform:translate3d(0,-1px,0)}
-.chip.pos-1{color:#CBD5E1;border-color:rgba(203,213,225,.3);background:linear-gradient(120deg,rgba(148,163,184,.18),rgba(100,116,139,.12))}
-.chip.pos-2{color:#93C5FD;border-color:rgba(147,197,253,.38);background:linear-gradient(120deg,rgba(59,130,246,.2),rgba(37,99,235,.12))}
-.chip.pos-3{color:#7DD3FC;border-color:rgba(125,211,252,.36);background:linear-gradient(120deg,rgba(14,165,233,.2),rgba(8,145,178,.12))}
-.chip.pos-4{color:#A5B4FC;border-color:rgba(165,180,252,.4);background:linear-gradient(120deg,rgba(99,102,241,.22),rgba(79,70,229,.12))}
-.chip.pos-5{color:#C4B5FD;border-color:rgba(196,181,253,.42);background:linear-gradient(120deg,rgba(139,92,246,.24),rgba(109,40,217,.12))}
-.chip.pos-6{color:#F0ABFC;border-color:rgba(240,171,252,.44);background:linear-gradient(120deg,rgba(217,70,239,.22),rgba(168,85,247,.12))}
-.chip.pos-7{color:#FCD34D;border-color:rgba(252,211,77,.55);background:linear-gradient(120deg,rgba(245,158,11,.28),rgba(201,154,60,.16));
-  box-shadow:0 0 16px rgba(245,198,107,.22)}
-.chip.pos-dev{color:#fff;border-color:rgba(255,255,255,.5);
-  background:linear-gradient(120deg,#7C3AED,#DB2777 55%,#F5C66B);
-  box-shadow:0 0 18px rgba(219,39,119,.45), 0 0 30px rgba(245,198,107,.22)}
+/* ---------- Должности PTD: спокойные матовые бейджи (HD) ---------- */
+/* Основной вид задаётся инлайновым style из prefixBadge() (цвет роли),
+   здесь — геометрия и статичное поведение без анимаций. */
+.chip.pos{border-width:1px;font-weight:600;letter-spacing:.15px;padding:4px 10px;border-radius:9px;
+  transition:border-color .18s var(--ease), background .18s var(--ease)}
+.chip.pos:hover{transform:none}
+/* Резервные цвета, если бейдж отрисован без инлайнового style */
+.chip.pos-1{color:#CBD5E1;border-color:rgba(203,213,225,.34);background:rgba(148,163,184,.14)}
+.chip.pos-2{color:#93C5FD;border-color:rgba(147,197,253,.34);background:rgba(59,130,246,.14)}
+.chip.pos-3{color:#7DD3FC;border-color:rgba(125,211,252,.34);background:rgba(14,165,233,.14)}
+.chip.pos-4{color:#A5B4FC;border-color:rgba(165,180,252,.34);background:rgba(99,102,241,.14)}
+.chip.pos-5{color:#C4B5FD;border-color:rgba(196,181,253,.34);background:rgba(139,92,246,.14)}
+.chip.pos-6{color:#F0ABFC;border-color:rgba(240,171,252,.34);background:rgba(217,70,239,.14)}
+.chip.pos-7{color:#FCD34D;border-color:rgba(252,211,77,.38);background:rgba(245,158,11,.16)}
+.chip.pos-dev{color:var(--ink);border-color:rgba(196,181,253,.4);background:rgba(139,92,246,.16)}
 
-/* ---------- Префиксы (бейджи) должностей: иконка, блик, пульсация ---------- */
-/* Цвет текста, градиент фона и свечение приходят из app_settings (role_prefixes)
-   инлайновым style — здесь только геометрия и анимации. */
-.chip.pfx{position:relative;overflow:hidden;isolation:isolate;gap:7px}
-.chip.pfx .pfx-ico{width:14px;height:14px;flex:0 0 auto;opacity:.95}
+/* ---------- HD-префиксы должностей: матовые, резкие, без бликов в покое ---------- */
+/* Цвет текста, рамка, подложка и свечение приходят из app_settings (role_prefixes)
+   инлайновым style. Никаких filter/blur/text-shadow — текст и иконки чёткие. */
+.chip.pfx{
+  position:relative;overflow:hidden;isolation:isolate;gap:7px;
+  font-weight:600;letter-spacing:.15px;border-radius:9px;
+  -webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale;
+}
+.chip.pfx .pfx-ico{width:14px;height:14px;flex:0 0 auto;opacity:1;shape-rendering:geometricPrecision}
 .chip.pfx .pfx-text{color:inherit;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:240px}
-.chip.pfx-lg{font-size:14.5px;padding:6px 14px;gap:8px}
+.chip.pfx-lg{font-size:14px;padding:5px 12px;gap:8px}
 .chip.pfx-lg .pfx-ico{width:17px;height:17px}
-.chip.pfx-shine::after{content:"";position:absolute;inset:-40% -140%;pointer-events:none;
-  background:linear-gradient(105deg,transparent 42%,rgba(255,255,255,.7) 50%,transparent 58%);
-  animation:pfxGlint 4.5s ease-in-out infinite}
-@keyframes pfxGlint{0%,55%,100%{transform:translateX(-55%)}28%{transform:translateX(55%)}}
-.chip.pfx-pulse{animation:pfxPulse 3.2s ease-in-out infinite}
-@keyframes pfxPulse{0%,100%{filter:brightness(1)}50%{filter:brightness(1.22) saturate(1.15)}}
+/* Блик — ТОЛЬКО один раз при наведении; в покое бейдж полностью статичен */
+.chip.pfx-shine::after{
+  content:"";position:absolute;inset:-40% -140%;pointer-events:none;opacity:0;
+  background:linear-gradient(105deg,transparent 44%,rgba(255,255,255,.26) 50%,transparent 56%);
+  transform:translateX(-55%)
+}
+.chip.pfx-shine:hover::after{animation:pfxGlint .9s ease}
+@keyframes pfxGlint{from{transform:translateX(-55%)}to{transform:translateX(55%)}}
+/* Бесконечная пульсация отключена: класс сохранён для совместимости настроек */
+.chip.pfx-pulse{animation:none}
 /* Компактный бейдж в капсуле профиля */
-.user-pill-role .chip.pos{font-size:10.5px;padding:1px 8px;gap:4px}
+.user-pill-role .chip.pos{font-size:10.5px;padding:2px 8px;gap:5px;border-radius:7px}
 .user-pill-role .chip.pos .pfx-ico{width:11px;height:11px}
 /* Кнопки-иконки в «Действиях» таблицы состава */
 .btn-sm.btn-icon{width:34px;height:34px;padding:0;flex:0 0 auto}
@@ -657,28 +657,27 @@ tbody tr:hover{background:rgba(77,163,255,.05);box-shadow:inset 2px 0 0 var(--bl
 .pfx-editor{display:grid;gap:14px}
 .pfx-tabs{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px}
 .pfx-tab{display:grid;gap:2px;text-align:left;padding:9px 11px;border-radius:12px;cursor:pointer;
-  border:1px solid var(--stroke);background:rgba(10,15,35,.4);color:var(--ink);
+  border:1px solid var(--stroke);background:rgba(255,255,255,.03);color:var(--ink);
   font:700 12.5px/1.2 "Segoe UI",sans-serif;transition:.18s var(--ease)}
 .pfx-tab:hover{border-color:var(--stroke-2);background:var(--glass-2)}
 .pfx-tab.active{border-color:rgba(139,92,246,.55);
-  background:linear-gradient(120deg,rgba(59,130,246,.24),rgba(139,92,246,.24));
+  background:rgba(255,255,255,.07);
   box-shadow:0 0 0 1px rgba(139,92,246,.2)}
 .pfx-tab-name{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .pfx-tab-key{font-size:10.5px;font-weight:600;color:var(--muted)}
 .pfx-icons{display:flex;flex-wrap:wrap;gap:7px}
 .pfx-icon-btn{width:42px;height:42px;display:grid;place-items:center;border-radius:12px;cursor:pointer;
-  border:1px solid var(--stroke);background:rgba(10,15,35,.45);color:var(--ink);
+  border:1px solid var(--stroke);background:rgba(13,16,22,.45);color:var(--ink);
   transition:transform .18s var(--ease), border-color .18s var(--ease), color .18s var(--ease)}
-.pfx-icon-btn:hover{border-color:var(--stroke-2);color:#fff;transform:translateY(-1px)}
-.pfx-icon-btn.active{border-color:rgba(139,92,246,.6);color:#fff;
-  background:linear-gradient(120deg,rgba(59,130,246,.28),rgba(139,92,246,.28));
-  box-shadow:0 0 0 1px rgba(139,92,246,.22)}
+.pfx-icon-btn:hover{border-color:var(--stroke-2);color:var(--ink);transform:translateY(-1px)}
+.pfx-icon-btn.active{border-color:rgba(139,92,246,.4);color:var(--ink);
+  background:rgba(255,255,255,.07)}
 .pfx-ico-lg{width:19px;height:19px}
-.pfx-colors input[type=color]{height:44px;padding:4px;cursor:pointer;background:rgba(10,15,35,.45)}
+.pfx-colors input[type=color]{height:44px;padding:4px;cursor:pointer;background:rgba(13,16,22,.45)}
 .pfx-presets{display:flex;flex-wrap:wrap;gap:8px}
 .pfx-preset{display:inline-flex;align-items:center;gap:8px;height:36px;padding:0 13px;border-radius:11px;
   cursor:pointer;font:700 12.5px/1 "Segoe UI",sans-serif;color:var(--ink);
-  border:1px solid var(--stroke);background:rgba(10,15,35,.45);transition:.18s var(--ease)}
+  border:1px solid var(--stroke);background:rgba(13,16,22,.45);transition:.18s var(--ease)}
 .pfx-preset::before{content:"";width:14px;height:14px;border-radius:50%;flex:0 0 auto;
   background:linear-gradient(135deg,var(--p-a),var(--p-b));box-shadow:0 0 10px var(--p-a)}
 .pfx-preset:hover{border-color:var(--stroke-2);transform:translateY(-1px)}
@@ -686,9 +685,9 @@ tbody tr:hover{background:rgba(77,163,255,.05);box-shadow:inset 2px 0 0 var(--bl
 .pfx-preview{display:grid;gap:10px}
 .pfx-preview-label{font-size:10.5px;font-weight:800;letter-spacing:.8px;text-transform:uppercase;color:var(--muted)}
 .pfx-preview-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:12px 14px;
-  border:1px solid var(--stroke);border-radius:14px;background:rgba(10,15,35,.4)}
+  border:1px solid var(--stroke);border-radius:14px;background:rgba(13,16,22,.4)}
 .pfx-preview-head b{font-size:13.5px}
-.pfx-preview-table{border:1px solid var(--stroke);border-radius:14px;background:rgba(10,15,35,.4);overflow:auto}
+.pfx-preview-table{border:1px solid var(--stroke);border-radius:14px;background:rgba(13,16,22,.4);overflow:auto}
 .pfx-preview-table table{font-size:13px}
 .pfx-preview-table td{padding:10px 12px;border-bottom:none}
 @media(max-width:520px){.pfx-tabs{grid-template-columns:1fr}}
@@ -701,13 +700,12 @@ tbody tr:hover{background:rgba(77,163,255,.05);box-shadow:inset 2px 0 0 var(--bl
 @media(max-width:640px){.skel-row-item{grid-template-columns:1fr 1fr}}
 .cell-nick{color:var(--ink);font-weight:800;letter-spacing:.2px}
 .login-code{padding:3px 9px;border-radius:9px;font-family:Consolas,monospace;font-size:12.5px;
-  background:rgba(10,15,35,.6);border:1px solid var(--stroke);color:#C7D6FF}
+  background:rgba(13,16,22,.6);border:1px solid var(--stroke);color:#C7D6FF}
 tr.row-pending{opacity:.65;filter:saturate(.7)}
 tr.row-pending .cell-nick::after{content:" · сохраняем…";font-size:11px;font-weight:600;color:var(--muted)}
 td.cell-pending{position:relative}
 td.cell-pending::after{content:"";position:absolute;inset:auto 6px 6px auto;width:6px;height:6px;border-radius:50%;
-  background:var(--blue-neon);box-shadow:0 0 10px var(--blue-neon);animation:pulse 1s ease-in-out infinite}
-@keyframes pulse{0%,100%{opacity:.35}50%{opacity:1}}
+  background:var(--blue-neon)}
 
 /* ---------- Матрица прав должностей ---------- */
 .matrix-wrap{overflow:auto}
@@ -736,31 +734,31 @@ table.matrix th .sub{display:block;font-size:10.5px;color:var(--muted);text-tran
 .roster-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(162px,1fr));gap:12px}
 .roster-stat{
   position:relative;display:grid;grid-template-columns:auto 1fr;grid-template-rows:auto auto;
-  align-items:center;gap:2px 10px;padding:14px 16px;border-radius:16px;overflow:hidden
+  align-items:center;gap:2px 10px;padding:14px 16px;border-radius:14px;overflow:hidden
 }
 .roster-stat::before{
   content:"";position:absolute;inset:0 auto 0 0;width:3px;
-  background:linear-gradient(180deg,var(--blue-neon),var(--violet));opacity:.85
+  background:linear-gradient(180deg,var(--blue-neon),var(--violet));opacity:.6
 }
 .roster-stat-ico{
   grid-row:1/3;width:34px;height:34px;border-radius:11px;display:grid;place-items:center;
-  color:#BFDBFE;background:rgba(59,130,246,.14);border:1px solid rgba(96,165,250,.24)
+  color:#B7C6DF;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.09)
 }
-.roster-stat b{font-size:22px;line-height:1.1;font-weight:800;letter-spacing:.2px}
+.roster-stat b{font-size:22px;line-height:1.1;font-weight:700;letter-spacing:.2px}
 .roster-stat-label{font-size:10.5px;color:var(--muted);text-transform:uppercase;letter-spacing:.6px;font-weight:700}
-.roster-stat.is-total::before{background:linear-gradient(180deg,#7DD3FC,#8B5CF6)}
-.roster-stat.is-dev::before{background:linear-gradient(180deg,#A78BFA,#DB2777)}
-.roster-stat.is-dev .roster-stat-ico{color:#E9D5FF;background:rgba(139,92,246,.16);border-color:rgba(167,139,250,.3)}
+.roster-stat.is-total::before{background:linear-gradient(180deg,#8FB4E4,#9A8FD8)}
+.roster-stat.is-dev::before{background:linear-gradient(180deg,#A992DA,#B4799B)}
+.roster-stat.is-dev .roster-stat-ico{color:#D9CBEF;background:rgba(139,92,246,.12);border-color:rgba(167,139,250,.22)}
 
 /* Поиск по нику + табы должностей */
 .roster-bar{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:14px 16px}
 .roster-search{
   position:relative;display:flex;align-items:center;gap:9px;flex:1 1 240px;min-width:190px;
   height:42px;padding:0 14px;border-radius:12px;color:var(--muted);
-  border:1px solid var(--stroke);background:rgba(10,15,35,.45);
+  border:1px solid var(--stroke);background:rgba(255,255,255,.04);
   transition:border-color .2s var(--ease), box-shadow .2s var(--ease)
 }
-.roster-search:focus-within{border-color:rgba(139,92,246,.8);box-shadow:0 0 0 4px rgba(139,92,246,.16)}
+.roster-search:focus-within{border-color:rgba(139,124,216,.55);box-shadow:0 0 0 3px rgba(139,124,216,.12)}
 .roster-search svg{flex:0 0 auto;opacity:.7}
 .roster-search input{
   flex:1 1 auto;min-width:0;
@@ -774,19 +772,18 @@ table.matrix th .sub{display:block;font-size:10.5px;color:var(--muted);text-tran
 /* Переключатель вида «Карточки / Таблица» */
 .roster-mode{
   display:inline-flex;gap:2px;padding:3px;border-radius:12px;
-  border:1px solid var(--stroke);background:rgba(10,15,35,.45)
+  border:1px solid var(--stroke);background:rgba(255,255,255,.04)
 }
 .roster-mode-btn{
   display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 11px;
   border-radius:9px;border:1px solid transparent;background:transparent;cursor:pointer;
-  color:var(--muted);font:700 12px/1 "Segoe UI",sans-serif;white-space:nowrap;
+  color:var(--muted);font:600 12px/1 "Segoe UI",sans-serif;white-space:nowrap;
   transition:color .16s var(--ease), background .16s var(--ease), border-color .16s var(--ease)
 }
 .roster-mode-btn:hover{color:var(--ink);background:var(--glass-2)}
 .roster-mode-btn.active{
-  color:#fff;border-color:var(--stroke-2);
-  background:linear-gradient(120deg,rgba(59,130,246,.26),rgba(139,92,246,.26));
-  box-shadow:0 0 0 1px rgba(139,92,246,.18)
+  color:var(--ink);border-color:var(--stroke-2);
+  background:rgba(255,255,255,.07)
 }
 
 /* Адаптивная сетка карточек: 1 → 2 → 3 колонки */
@@ -796,51 +793,50 @@ table.matrix th .sub{display:block;font-size:10.5px;color:var(--muted);text-tran
 
 /* Карточка сотрудника: тёмное стекло, тонкая рамка, цвет должности, hover */
 .roster-card{
-  position:relative;display:grid;gap:14px;padding:16px;border-radius:18px;overflow:hidden;
-  border:1px solid rgba(255,255,255,.1);background:rgba(255,255,255,.05);
+  position:relative;display:grid;gap:14px;padding:16px;border-radius:14px;overflow:hidden;
+  border:1px solid rgba(255,255,255,.08);background:rgba(255,255,255,.04);
   transition:transform .22s var(--ease), box-shadow .22s var(--ease), border-color .22s var(--ease)
 }
 .roster-card::before{
-  content:"";position:absolute;inset:0;pointer-events:none;opacity:.16;
+  content:"";position:absolute;inset:0;pointer-events:none;opacity:.10;
   background:radial-gradient(420px 160px at 0% 0%, var(--rc-from,#3B82F6), transparent 70%);
   transition:opacity .22s var(--ease)
 }
 .roster-card::after{
   content:"";position:absolute;left:0;right:0;top:0;height:2px;
-  background:linear-gradient(90deg,var(--rc-from,#3B82F6),var(--rc-to,#8B5CF6));opacity:.85
+  background:linear-gradient(90deg,var(--rc-from,#3B82F6),var(--rc-to,#8B5CF6));opacity:.6
 }
 .roster-card:hover{
-  transform:translate3d(0,-3px,0);
+  transform:translate3d(0,-2px,0);
   border-color:var(--rc-from,#3B82F6);
-  box-shadow:0 20px 44px rgba(2,6,23,.55)
+  box-shadow:0 14px 30px rgba(6,8,12,.45)
 }
-.roster-card:hover::before{opacity:.28}
-.roster-card.is-me{border-color:rgba(77,163,255,.5);box-shadow:0 0 0 1px rgba(77,163,255,.18)}
-.roster-card.is-dev::after{background:linear-gradient(90deg,#7C3AED,#DB2777 55%,#F5C66B)}
+.roster-card:hover::before{opacity:.18}
+.roster-card.is-me{border-color:rgba(92,147,232,.42);box-shadow:0 0 0 1px rgba(92,147,232,.14)}
+.roster-card.is-dev::after{background:linear-gradient(90deg,#6F55B8,#9C5480 55%,#C2A45F)}
 
 .roster-card-top{position:relative;z-index:1;display:flex;align-items:center;gap:12px;min-width:0}
 /* Тактический аватар с инициалами (ровный квадрат, без растянутых картинок) */
 .roster-avatar{
-  position:relative;width:46px;height:46px;flex:0 0 46px;border-radius:14px;
-  display:grid;place-items:center;font:800 14px/1 "Segoe UI",sans-serif;letter-spacing:.5px;
-  color:var(--rc-ink,#EAF0FF);text-shadow:0 1px 3px rgba(2,6,23,.6);
-  background:linear-gradient(140deg,#0E1830 0%,#16264A 55%,#20376A 100%);
+  position:relative;width:40px;height:40px;flex:0 0 40px;border-radius:10px;
+  display:grid;place-items:center;font:700 13px/1 "Segoe UI",sans-serif;letter-spacing:.4px;
+  color:var(--rc-ink,#E2E8F0);
+  background:linear-gradient(150deg,#181C26 0%,#1F2534 55%,#2A3243 100%);
   box-shadow:
-    inset 0 0 0 1px rgba(255,255,255,.1),
-    0 0 0 1px var(--rc-from,#3B82F6),
-    0 8px 18px rgba(2,6,23,.5)
+    inset 0 1px 0 rgba(255,255,255,.12),
+    0 0 0 1px var(--rc-from,#3B82F6)
 }
-.roster-avatar.sm{width:32px;height:32px;flex:0 0 32px;border-radius:10px;font-size:11px}
+.roster-avatar.sm{width:30px;height:30px;flex:0 0 30px;border-radius:9px;font-size:10.5px}
 .roster-id{display:grid;gap:3px;min-width:0}
 .roster-nick{
-  font-size:15px;font-weight:800;letter-spacing:.25px;color:#fff;
+  font-size:14.5px;font-weight:700;letter-spacing:.2px;color:var(--ink);
   overflow:hidden;text-overflow:ellipsis;white-space:nowrap
 }
 .roster-date{font-size:11px;color:var(--muted);letter-spacing:.2px}
 .roster-me{
   margin-left:auto;flex:0 0 auto;padding:2px 8px;border-radius:99px;
-  font-size:10px;font-weight:800;letter-spacing:.6px;text-transform:uppercase;color:#BAE6FD;
-  border:1px solid rgba(125,211,252,.35);background:rgba(14,165,233,.16)
+  font-size:10px;font-weight:700;letter-spacing:.6px;text-transform:uppercase;color:#AECBE6;
+  border:1px solid rgba(140,180,220,.28);background:rgba(92,147,232,.12)
 }
 .roster-card-foot{position:relative;z-index:1;display:flex;align-items:center;gap:8px;min-width:0}
 .roster-card-foot .chip{max-width:100%}
@@ -851,9 +847,10 @@ table.matrix th .sub{display:block;font-size:10.5px;color:var(--muted);text-tran
 
 /* Технический бейдж системной роли Developer */
 .chip.roster-dev{
-  gap:6px;padding:3px 10px;border-radius:9px;
-  font:700 11px/1.45 Consolas,monospace;letter-spacing:.6px;text-transform:uppercase;color:#E9D5FF;
-  border:1px dashed rgba(167,139,250,.55);background:rgba(139,92,246,.12)
+  gap:6px;padding:3px 10px;border-radius:8px;
+  font:600 10.5px/1.45 Consolas,monospace;letter-spacing:.6px;text-transform:uppercase;color:#D9CBEF;
+  border:1px solid rgba(167,139,250,.34);background:rgba(139,92,246,.10);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.12)
 }
 .chip.roster-dev svg{opacity:.85}
 
@@ -877,7 +874,7 @@ table.matrix th .sub{display:block;font-size:10.5px;color:var(--muted);text-tran
   .roster-stat b{font-size:19px}
   .roster-bar{padding:12px;gap:10px}
   .roster-tabs{width:100%}
-  .roster-avatar{width:42px;height:42px;flex:0 0 42px;border-radius:13px;font-size:13px}
+  .roster-avatar{width:38px;height:38px;flex:0 0 38px;border-radius:10px;font-size:12px}
 }
 @media(max-width:390px){
   .user-pill-text{display:none}
