@@ -37,9 +37,7 @@ service cloud.firestore {
     function has(p) {
       return myProfile() != null
         && (myRole() == 'developer'
-            || (('perms' in myProfile().data)
-                && (p in myProfile().data.perms)
-                && myProfile().data.perms[p] == true));
+            || myProfile().data.get('perms', {}).get(p, false) == true);
     }
 
     // Связка анонимной сессии -> профиль (пишет сервер от имени той же сессии)
@@ -58,11 +56,12 @@ service cloud.firestore {
       allow create: if authOk() && (
         isDev()
         || (request.resource.data.get('role', '') != 'developer'
-            && (request.auth.uid == uid
-                ? (myUserId() == ''
-                   && !exists(/databases/$(database)/documents/users/$(request.auth.uid))
-                   && !exists(/databases/$(database)/documents/setup/status))
-                : true))
+            && (
+              !(request.auth.uid == uid)
+              || (myUserId() == ''
+                  && !exists(/databases/$(database)/documents/users/$(request.auth.uid))
+                  && !exists(/databases/$(database)/documents/setup/status))
+            ))
       );
       allow update: if authOk() && (
         isDev()

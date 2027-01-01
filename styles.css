@@ -107,13 +107,15 @@ html{scroll-padding-top:120px}
   width:min(1440px,calc(100% - 28px));
   display:flex;align-items:center;justify-content:space-between;gap:16px;padding:10px 14px;
 }
-/* Меню: центрировано с равными боковыми отступами (gap 16px + padding 8px = 24px до логотипа/профиля).
-   Центровка через auto-отступы у крайних вкладок: когда пунктов много и начинается
-   горизонтальный скролл, центр-обрезка не «съедает» левую часть — она остаётся доступной. */
-.tabs{display:flex;gap:4px;flex:1;min-width:0;padding:0 8px;flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none}
-.tabs > .tab:first-child{margin-left:auto}
-.tabs > .tab:last-child{margin-right:auto}
-.tabs::-webkit-scrollbar{display:none}
+/* Меню центрировано между логотипом и профилем (gap 16px + padding 8px = 24px до краёв).
+   Вкладки не сжимаются и не уезжают за горизонтальный скролл: раньше при большом числе
+   пунктов (у разработчика их 12) крайние прятались за полосой прокрутки, которую не видно, —
+   теперь они переносятся на следующую строку, и доступны все разделы.
+   На узких экранах (≤991px) шапка уходит на бургер-меню — см. блок ниже. */
+.tabs{
+  display:flex;gap:4px;flex:1;min-width:0;padding:0 8px;
+  flex-wrap:wrap;align-content:center;justify-content:center;
+}
 .tab{
   padding:8px 11px;border-radius:12px;border:1px solid transparent;cursor:pointer;
   color:var(--muted);background:transparent;font-weight:600;font-size:12.5px;
@@ -295,10 +297,19 @@ td .sub{display:block;font-size:11.5px;color:var(--muted)}
 @keyframes skel{from{background-position:200% 0}to{background-position:-200% 0}}
 
 /* ---------- Адаптив ---------- */
+@media(max-width:1600px){
+  /* Компактные вкладки: при большом числе пунктов (разработчик видит 12)
+     они укладываются в одну–две строки без потери читаемости */
+  #navTabs{gap:3px;padding:0 4px}
+  #navTabs .tab{padding:7px 9px;font-size:12px}
+}
 @media(max-width:1280px){
   /* На средних ширинах прячем текст профиля (остаётся аватар + кнопка выхода),
-     чтобы 8–9 вкладок гарантированно помещались в шапке */
+     чтобы вкладкам оставалось больше места в шапке */
   .user-meta{display:none}
+}
+@media(max-width:1100px){
+  #navTabs .tab{padding:6px 8px;font-size:11.5px}
 }
 /* ---------- Мобильная навигация (бургер + выдвижная панель) ---------- */
 #btnBurger{display:none}
@@ -315,8 +326,9 @@ td .sub{display:block;font-size:11.5px;color:var(--muted)}
   border-color:rgba(139,92,246,.6);box-shadow:0 6px 20px rgba(99,102,241,.3)
 }
 
-@media(max-width:767px){
-  /* Шапка: логотип + компактный профиль + бургер; вкладки — в выдвижном меню */
+/* Шапка на планшетах и телефонах (≤991px): места для 12 вкладок нет, поэтому
+   навигация уходит в бургер-меню, а шапка остаётся одной аккуратной строкой */
+@media(max-width:991px){
   #navTabs{display:none}
   #btnBurger{display:inline-flex}
   .user-meta{display:none}
@@ -335,7 +347,9 @@ td .sub{display:block;font-size:11.5px;color:var(--muted)}
     max-height:calc(100vh - 110px);overflow:auto
   }
   .drawer.open{display:grid;animation:popIn .25s ease}
+}
 
+@media(max-width:767px){
   /* Фильтры и шапки разделов — вертикальный стек, поля на всю ширину */
   .fb-toolbar:has(.field){flex-direction:column;align-items:stretch}
   .fb-toolbar:has(.field) .field{min-width:0!important;flex:none!important}
