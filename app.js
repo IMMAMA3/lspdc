@@ -105,13 +105,13 @@ const S = {
   sessionId: localStorage.getItem(SESSION_KEY) || null, // читается синхронно при инициализации — мгновенный вход без мелькания логина
   users: [], form: null, payouts: {}, reports: [], balances: {}, history: [],
   reportsLoaded: false, // список отчётов получен с сервера (до этого на дашборде — кеш-зеркало)
-  academy: [],          // заявки в Полицейскую Академию (только для руководства/разработчика)
+  academy: [],          // заявки обоих направлений: Академия (academy_apps) и Контракт (contract_apps)
   integrations: {},
   ptd: { rows: [], status: "idle", error: null, loadedAt: 0, q: "", rankSel: "" }, // состав PTD (кэш Google Таблицы)
   logs: { rows: [], status: "idle", error: null, loadedAt: 0, page: 1, q: "", typeSel: "" }, // живой журнал LSPD
   view: "dash", inApp: false,
   matrix: null,   // матрица прав должностей (rbac/roles.matrix)
-  acForm: null,   // форма Академии для конструктора (academy_form/current)
+  acForms: { academy: null, contract: null }, // две независимые формы заявлений (конструктор)
   rbac: null,     // метаданные RBAC от сервера (positions/perms)
 };
 
@@ -136,9 +136,9 @@ const PERM_LIST = [
   ["can_view_own_reports", "Просмотр своих отчётов"],
   ["can_view_all_reports", "Просмотр всех отчётов отдела"],
   ["can_review_reports", "Одобрение / отклонение отчётов"],
-  ["can_view_academy_apps", "Просмотр заявок в Полицейскую Академию"],
-  ["can_review_academy_apps", "Одобрение / отклонение заявок в Академию"],
-  ["can_edit_academy_form", "Настройка формы Академии и открытие/закрытие набора"],
+  ["can_view_academy_apps", "Просмотр заявок (Академия и Контракт)"],
+  ["can_review_academy_apps", "Одобрение / отклонение заявок (Академия и Контракт)"],
+  ["can_edit_academy_form", "Настройка форм заявлений и приём (Академия и Контракт)"],
   ["can_view_logs", "Просмотр живых логов LSPD"],
   ["can_manage_staff", "Управление составом (должности ниже своей)"],
   ["can_issue_sanctions", "Выдача выговоров / санкций"],
@@ -496,9 +496,9 @@ async function pollNow() {
       if (ex?.code === "unauthenticated") { toast("Сессия истекла. Войдите заново.", "bad"); doLogout(); return; }
     }
     await applyMeta();
-    // Заявки в Академию подтягиваем только тем, кому доступна вкладка
+    // Заявки (Академия и Контракт) подтягиваем только тем, кому доступна вкладка
     if (can("can_view_academy_apps")) {
-      try { S.academy = await dbCall({ op: "academyList" }); } catch (e) { console.error("Заявки Академии:", e?.message || e); }
+      try { S.academy = await dbCall({ op: "academyList" }); } catch (e) { console.error("Заявки:", e?.message || e); }
     }
     if (S.view === "users") updateUsersTable(); // фоновый список справа, форму не трогаем
     safeRenderView(); // полный рендер — только если пользователь не в форме/вводе
@@ -587,11 +587,11 @@ function navTabs() {
   if (can("can_view_logs"))
     tabs.push({ id: "logs", label: "📜 Логи LSPD" });
   if (can("can_view_academy_apps"))
-    tabs.push({ id: "academy", label: "🎓 Заявки в Академию" });
+    tabs.push({ id: "academy", label: "📥 Заявки" });
   if (can("can_view_all_reports"))
     tabs.push({ id: "cadets", label: "🧑‍🎓 Кадеты" });
   if (can("can_edit_academy_form"))
-    tabs.push({ id: "academy_form", label: "🧾 Форма Академии" });
+    tabs.push({ id: "academy_form", label: "🧾 Формы заявок" });
   if (legacyCan("build_forms"))
     tabs.push({ id: "builder", label: "🧩 Конструктор" });
   if (isDev() || legacyCan("create_instructors") || can("can_manage_staff"))
@@ -1595,52 +1595,78 @@ function renderLogsBody() {
   if (next) next.onclick = () => { S.logs.page++; renderLogsBody(); };
 }
 
-/* ---------- Заявки в Полицейскую Академию (главная страница → /ptd) ---------- */
-const ACAD_STATUS_RU = { pending: "На рассмотрении", approved: "Одобрена", rejected: "Отклонена" };
+/* ---------- Заявки департамента: два независимых направления (главная → /ptd) ---------- */
+const ACAD_STATUS_RU = { pending: "На рассмотрении", approved: "Одобрено", rejected: "Отклонено" };
 const acadStatusChip = s => `<span class="chip ${s}">● ${ACAD_STATUS_RU[s] || s}</span>`;
 const acadDay = ts => ts ? new Date(ts).toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", year: "2-digit", hour: "2-digit", minute: "2-digit" }) : "—";
 
+/* Ярлыки типов заявок + фильтр «Все / Академия / Контракт» */
+const APP_KIND = {
+  academy:  { label: "Академия", short: "🎓 Академия", cls: "kind-academy" },
+  contract: { label: "Контракт", short: "📄 Контракт", cls: "kind-contract" },
+};
+const kindOfApp = a => (APP_KIND[a?.kind] ? a.kind : "academy"); // старые заявки = Академия
+const kindBadge = a => {
+  const k = APP_KIND[kindOfApp(a)];
+  return `<span class="chip kind ${k.cls}">${k.short}</span>`;
+};
+const acadKindFilter = () => (window.__acadKind === "academy" || window.__acadKind === "contract") ? window.__acadKind : "all";
+const acadStatusFilter = () => window.__acadFilter || "pending";
+
 function viewAcademy() {
-  const filter = window.__acadFilter || "pending";
+  const statusFilter = acadStatusFilter();
+  const kindFilter = acadKindFilter();
   const all = S.academy || [];
-  const list = filter === "all" ? all : all.filter(a => a.status === filter);
-  const cnt = st => all.filter(a => a.status === st).length;
-  const filters = [["pending", "На рассмотрении"], ["approved", "Одобрены"], ["rejected", "Отклонены"], ["all", "Все"]]
-    .map(([k, l]) => `<button class="tab ${filter === k ? "active" : ""}" data-af="${k}">${l}${k === "all" ? "" : ` · ${cnt(k)}`}</button>`).join("");
+  const byKind = kindFilter === "all" ? all : all.filter(a => kindOfApp(a) === kindFilter);
+  const list = statusFilter === "all" ? byKind : byKind.filter(a => a.status === statusFilter);
+  const cnt = st => byKind.filter(a => a.status === st).length;
+  const kindCnt = k => all.filter(a => kindOfApp(a) === k).length;
+
+  const statusTabs = [["pending", "На рассмотрении"], ["approved", "Одобрены"], ["rejected", "Отклонены"], ["all", "Все"]]
+    .map(([k, l]) => `<button class="tab ${statusFilter === k ? "active" : ""}" data-af="${k}">${l}${k === "all" ? "" : ` · ${cnt(k)}`}</button>`).join("");
+  const kindTabs = [["all", `Все · ${all.length}`], ["academy", `🎓 Академия · ${kindCnt("academy")}`], ["contract", `📄 Контракт · ${kindCnt("contract")}`]]
+    .map(([k, l]) => `<button class="tab ${kindFilter === k ? "active" : ""}" data-ak="${k}">${l}</button>`).join("");
 
   const canReview = can("can_review_academy_apps");
-  const rows = list.map(a => `<tr>
+  const rows = list.map(a => {
+    const kind = kindOfApp(a);
+    return `<tr>
+      <td data-l="Направление">${kindBadge(a)}</td>
       <td data-l="Кандидат"><b>${esc(a.nick)}</b><span class="sub">${acadDay(a.createdAt)} · код ${esc(a.code || "—")}</span></td>
       <td data-l="Уровень">LVL ${esc(a.level ?? "—")}<span class="sub">полей: ${(a.formSnapshot || []).length || Object.keys(a.answers || {}).length || "—"}</span></td>
       <td data-l="Статус">${acadStatusChip(a.status)}</td>
       <td><div class="fb-toolbar">
-        <button class="btn btn-sm" data-acad-view="${esc(a.id)}">Анкета</button>
+        <button class="btn btn-sm" data-acad-view="${esc(a.id)}" data-acad-kind="${kind}">Анкета</button>
         ${canReview && a.status === "pending" ? `
-          <button class="btn btn-sm btn-ok" data-acad-ok="${esc(a.id)}">Одобрить</button>
-          <button class="btn btn-sm btn-bad" data-acad-no="${esc(a.id)}">Отклонить</button>` : ""}
+          <button class="btn btn-sm btn-ok" data-acad-ok="${esc(a.id)}" data-acad-kind="${kind}">Одобрить</button>
+          <button class="btn btn-sm btn-bad" data-acad-no="${esc(a.id)}" data-acad-kind="${kind}">Отклонить</button>` : ""}
       </div></td>
-    </tr>`).join("");
+    </tr>`;
+  }).join("");
 
   return `
   <div class="page-head">
-    <h2 class="grad-text">🎓 Заявки в Академию</h2>
-    <span class="chip rank">${all.length} всего · ${cnt("pending")} ждут решения</span>
+    <h2 class="grad-text">📥 Заявки в департамент</h2>
+    <span class="chip rank">${byKind.length} всего · ${cnt("pending")} ждут решения</span>
   </div>
-  <div class="tabs" style="justify-content:flex-start">${filters}</div>
+  <div class="tabs" style="justify-content:flex-start">${kindTabs}</div>
+  <div class="tabs" style="justify-content:flex-start">${statusTabs}</div>
   <div class="glass table-wrap cardify">
     ${list.length ? `<table>
-      <thead><tr><th>Кандидат</th><th>Уровень</th><th>Статус</th><th>Действия</th></tr></thead>
-      <tbody>${rows}</tbody></table>` : `<div class="empty">Заявок в этом статусе нет 🎓</div>`}
+      <thead><tr><th>Направление</th><th>Кандидат</th><th>Уровень</th><th>Статус</th><th>Действия</th></tr></thead>
+      <tbody>${rows}</tbody></table>` : `<div class="empty">Заявок по этому фильтру нет 📥</div>`}
   </div>
-  <div class="glass card hint">Анкеты приходят с публичной главной страницы по форме из вкладки «🧾 Форма Академии». Ответы сохраняются вместе со снимком формы, поэтому читаются даже после её изменения. Статус и комментарий проверяющего кандидат видит на главной по своему никнейму.</div>`;
+  <div class="glass card hint">Анкеты приходят с публичной главной страницы по двум независимым формам — «🎓 Полицейская Академия» и «📄 Контрактная служба» (вкладка «🧾 Формы заявок»). Ответы сохраняются вместе со снимком формы, поэтому читаются даже после её изменения. Статус и комментарий проверяющего кандидат видит на главной по своему никнейму.</div>`;
 }
 
 function bindAcademy() {
   document.querySelectorAll("[data-af]").forEach(b => b.onclick = () => { window.__acadFilter = b.dataset.af; renderView(); });
-  document.querySelectorAll("[data-acad-view]").forEach(b => b.onclick = () => openAcademyReview(b.dataset.acadView));
-  document.querySelectorAll("[data-acad-ok]").forEach(b => b.onclick = () => openAcademyReview(b.dataset.acadOk, "approve"));
-  document.querySelectorAll("[data-acad-no]").forEach(b => b.onclick = () => openAcademyReview(b.dataset.acadNo, "reject"));
+  document.querySelectorAll("[data-ak]").forEach(b => b.onclick = () => { window.__acadKind = b.dataset.ak; renderView(); });
+  document.querySelectorAll("[data-acad-view]").forEach(b => b.onclick = () => openAcademyReview(b.dataset.acadView, "", b.dataset.acadKind));
+  document.querySelectorAll("[data-acad-ok]").forEach(b => b.onclick = () => openAcademyReview(b.dataset.acadOk, "approve", b.dataset.acadKind));
+  document.querySelectorAll("[data-acad-no]").forEach(b => b.onclick = () => openAcademyReview(b.dataset.acadNo, "reject", b.dataset.acadKind));
 }
+
 
 const acadShot = (label, url) => `<div class="qa-item"><div class="q">${label}</div>
   <div class="a"><a class="link-grad" href="${esc(url || "#")}" target="_blank" rel="noopener noreferrer">Открыть скриншот ↗</a></div></div>`;
@@ -1667,14 +1693,17 @@ function academyQaHtml(a) {
     <div class="qa-item"><div class="q">Почему хочет вступить в LSPD</div><div class="a">${esc(a.about || "—")}</div></div>`;
 }
 
-function openAcademyReview(id, mode = "") {
+function openAcademyReview(id, mode = "", kind = "") {
   const a = (S.academy || []).find(x => x.id === id);
   if (!a) return;
+  const appKind = kind || kindOfApp(a);
+  const kdef = APP_KIND[appKind] || APP_KIND.academy;
   const accept = mode === "approve", reject = mode === "reject";
-  const title = accept ? "Одобрить заявку" : reject ? "Отклонить заявку" : "Заявка в Академию";
+  const title = accept ? `Одобрить заявку · ${kdef.label}`
+    : reject ? `Отклонить заявку · ${kdef.label}` : `Заявка · ${kdef.label}`;
   openModal(`
     <h3>${title}</h3>
-    <div class="modal-sub">${esc(a.nick)} · LVL ${esc(a.level ?? "?")} · ${acadDay(a.createdAt)} ${acadStatusChip(a.status)}</div>
+    <div class="modal-sub">${kindBadge(a)} ${esc(a.nick)} · LVL ${esc(a.level ?? "?")} · ${acadDay(a.createdAt)} ${acadStatusChip(a.status)}</div>
     <div class="qa">${academyQaHtml(a)}</div>
     ${(accept || reject) ? `<div class="review-box" style="margin-top:14px">
         <label class="field"><span>Комментарий ${reject ? "(обязателен при отклонении)" : "(необязательно)"}</span>
@@ -1695,7 +1724,7 @@ function openAcademyReview(id, mode = "") {
     doBtn.disabled = true;
     doBtn.textContent = "⏳ Сохранение...";
     try {
-      await dbCall({ op: "academyReview", id: a.id, approve: accept, comment });
+      await dbCall({ op: "academyReview", kind: appKind, id: a.id, approve: accept, comment });
       S.academy = await dbCall({ op: "academyList" });
       closeModal();
       toast(reject ? "Заявка отклонена" : "Заявка одобрена ✅", reject ? "bad" : "ok");
@@ -1709,18 +1738,35 @@ function openAcademyReview(id, mode = "") {
 }
 
 /* ============================================================
-   Вкладка «Настройка формы Академии» (право can_edit_academy_form)
+   Вкладка «Формы заявок»: ДВА независимых конструктора
+   (Академия + Контрактная служба) — право can_edit_academy_form
    ============================================================ */
-let acDraft = null; // черновик формы
+const acDrafts = { academy: null, contract: null }; // черновики форм по направлениям
 const AC_TYPES = [["text", "Текст"], ["number", "Число"], ["screenshot", "Ссылка на скриншот"], ["select", "Выбор из списка"]];
 
-async function ensureAcForm(force = false) {
-  if (S.acForm && !force) return S.acForm;
+/* Направление, открытое в конструкторе */
+const acKind = () => (window.__acfKind === "contract" ? "contract" : "academy");
+const acFormOf = kind => (S.acForms || {})[kind] || null;
+
+async function ensureAcForms(force = false) {
+  if (!force && S.acForms?.academy && S.acForms?.contract) return S.acForms;
   try {
     const res = await dbCall({ op: "academyFormGet" });
-    S.acForm = res?.form || null;
-  } catch (ex) { console.error("Форма Академии:", ex?.code || ex?.message || ex); }
-  return S.acForm;
+    S.acForms = { academy: res?.forms?.academy || null, contract: res?.forms?.contract || null };
+  } catch (ex) { console.error("Формы заявок:", ex?.code || ex?.message || ex); }
+  return S.acForms;
+}
+
+/* Переключатель статуса приёма — независимо для каждого направления */
+async function setAcOpen(kind, open, done) {
+  try {
+    await dbCall({ op: "academyOpenSet", kind, open });
+    const form = acFormOf(kind);
+    if (form) form.open = open;
+    if (acDrafts[kind]) acDrafts[kind].open = open;
+    toast(`${kind === "contract" ? "Контрактная служба" : "Академия"}: приём ${open ? "открыт ✅" : "закрыт ⏸"}`, open ? "ok" : "");
+  } catch (ex) { toast(authErrorRu(ex), "bad"); }
+  done?.();
 }
 
 function acFieldCard(f, i, total) {
@@ -1755,34 +1801,49 @@ function acFieldCard(f, i, total) {
 
 let acFormLoading = false;
 function viewAcademyForm() {
-  if (!S.acForm) {
+  if (!S.acForms?.academy || !S.acForms?.contract) {
     if (!acFormLoading) {
       acFormLoading = true;
-      ensureAcForm().then(() => { acFormLoading = false; if (S.view === "academy_form") renderView(); });
+      ensureAcForms().then(() => { acFormLoading = false; if (S.view === "academy_form") renderView(); });
     }
-    return `<div class="page-head"><h2 class="grad-text">🧾 Форма Академии</h2></div><div class="glass empty">Загрузка формы…</div>`;
+    return `<div class="page-head"><h2 class="grad-text">🧾 Формы заявок</h2></div><div class="glass empty">Загрузка форм…</div>`;
   }
-  if (!acDraft) acDraft = JSON.parse(JSON.stringify(S.acForm));
-  const f = acDraft;
-  const open = f.open !== false;
+  const kind = acKind();
+  if (!acDrafts[kind]) acDrafts[kind] = JSON.parse(JSON.stringify(acFormOf(kind)));
+  const f = acDrafts[kind];
+  const isOpen = k => acFormOf(k)?.open !== false;
+  const kindTabs = [["academy", "🎓 Академия"], ["contract", "📄 Контрактная служба"]]
+    .map(([k, l]) => `<button class="tab ${kind === k ? "active" : ""}" data-acfk="${k}">${l}</button>`).join("");
+  const toggle = (k, label) => {
+    const open = isOpen(k);
+    return `<label class="check-row" style="gap:8px"><input type="checkbox" data-open-kind="${k}" ${open ? "checked" : ""}>
+      ${label}: <b style="color:${open ? "var(--ok)" : "var(--bad)"}">${open ? "Открыта" : "Закрыта"}</b></label>`;
+  };
   return `
   <div class="page-head">
-    <h2 class="grad-text">🧾 Настройка формы Академии</h2>
+    <h2 class="grad-text">🧾 Формы заявок</h2>
     <div class="fb-toolbar">
-      <label class="check-row" style="gap:8px"><input type="checkbox" id="afOpen" ${open ? "checked" : ""}>
-        Набор в академию: <b style="color:${open ? "var(--ok)" : "var(--bad)"}">${open ? "Открыт" : "Закрыт"}</b></label>
       <button class="btn btn-ghost" id="afReload" type="button">Сбросить</button>
       <button class="btn btn-primary shine" id="afSave" type="button">Сохранить форму</button>
     </div>
   </div>
   <div class="glass card" style="display:grid;gap:12px">
-    <label class="field"><span>Заголовок формы</span><input id="acfTitle" value="${esc(f.title || "")}"></label>
+    <b>Статус приёма заявлений</b>
+    <div class="grid grid-2">
+      ${toggle("academy", "Академия")}
+      ${toggle("contract", "Контрактная служба")}
+    </div>
+    <div class="hint">Переключатели независимы и применяются сразу. Закрытое направление показывает на главной красный бейдж <b>ЗАКРЫТА</b> и плашку вместо формы, открытое — зелёный <b>ОТКРЫТА</b> и кнопку подачи заявления.</div>
+  </div>
+  <div class="tabs" style="justify-content:flex-start">${kindTabs}</div>
+  <div class="glass card" style="display:grid;gap:12px">
+    <label class="field"><span>Заголовок формы · ${esc(APP_KIND[kind]?.label || kind)}</span><input id="acfTitle" value="${esc(f.title || "")}"></label>
     <label class="field"><span>Описание</span><textarea id="acfDesc" style="min-height:60px">${esc(f.description || "")}</textarea></label>
-    <div class="hint">Изменения сразу появятся на главной странице. Ответы кандидатов сохраняются вместе со снимком формы и не теряются при её правках.</div>
+    <div class="hint">Формы Академии и Контракта независимы: заголовок, описание и список вопросов правятся отдельно. Изменения сразу появятся на главной; ответы кандидатов сохраняются вместе со снимком формы и не теряются при её правках.</div>
   </div>
   <div class="grid">${f.fields.map((fl, i) => acFieldCard(fl, i, f.fields.length)).join("")}</div>
   <div class="glass card">
-    <b style="display:block;margin-bottom:10px">Добавить поле:</b>
+    <b style="display:block;margin-bottom:10px">Добавить поле в форму «${esc(APP_KIND[kind]?.label || kind)}»:</b>
     <div class="fb-toolbar">
       ${AC_TYPES.map(([v, l]) => `<button class="btn btn-sm" type="button" data-addf="${v}">＋ ${l}</button>`).join("")}
     </div>
@@ -1790,25 +1851,40 @@ function viewAcademyForm() {
 }
 
 function bindAcademyForm() {
-  if (!S.acForm) return;
-  if (!acDraft) acDraft = JSON.parse(JSON.stringify(S.acForm));
+  if (!S.acForms?.academy || !S.acForms?.contract) return;
+  const kind = acKind();
+  if (!acDrafts[kind]) acDrafts[kind] = JSON.parse(JSON.stringify(acFormOf(kind)));
+  const draft = acDrafts[kind];
   const rerender = () => { renderNav(); renderView(); };
+
+  // Переключение направления в конструкторе (у каждого свой черновик)
+  document.querySelectorAll("[data-acfk]").forEach(b => b.onclick = () => {
+    window.__acfKind = b.dataset.acfk === "contract" ? "contract" : "academy";
+    rerender();
+  });
+
+  // Два независимых переключателя приёма — сохраняются сразу
+  document.querySelectorAll("[data-open-kind]").forEach(cb => cb.onchange = () => {
+    const k = cb.dataset.openKind;
+    cb.disabled = true;
+    setAcOpen(k, cb.checked, () => { cb.disabled = false; rerender(); });
+  });
+
   const t = document.getElementById("acfTitle");
   const d = document.getElementById("acfDesc");
-  if (t) t.oninput = e => acDraft.title = e.target.value;
-  if (d) d.oninput = e => acDraft.description = e.target.value;
-  const openCb = document.getElementById("afOpen");
-  if (openCb) openCb.onchange = e => { acDraft.open = e.target.checked; rerender(); };
-  document.getElementById("afReload").onclick = () => { acDraft = null; rerender(); };
+  if (t) t.oninput = e => draft.title = e.target.value;
+  if (d) d.oninput = e => draft.description = e.target.value;
+
+  document.getElementById("afReload").onclick = () => { acDrafts[kind] = null; rerender(); };
   document.getElementById("afSave").onclick = async () => {
     const btn = document.getElementById("afSave");
     btn.disabled = true;
     btn.textContent = "⏳ Сохранение...";
     try {
-      const res = await dbCall({ op: "academyFormSave", form: acDraft });
-      S.acForm = res.form;
-      acDraft = null;
-      toast("Форма Академии сохранена — она уже на главной ✅", "ok");
+      const res = await dbCall({ op: "academyFormSave", kind, form: draft });
+      S.acForms[kind] = res.form;
+      acDrafts[kind] = null;
+      toast(`Форма «${APP_KIND[kind]?.label || kind}» сохранена — она уже на главной ✅`, "ok");
       renderView();
     } catch (ex) { toast(authErrorRu(ex), "bad"); }
     btn.disabled = false;
@@ -1816,7 +1892,7 @@ function bindAcademyForm() {
   };
   document.querySelectorAll("[data-addf]").forEach(b => b.onclick = () => {
     const type = b.dataset.addf;
-    acDraft.fields.push({
+    draft.fields.push({
       id: "f_" + (crypto.randomUUID ? crypto.randomUUID().replace(/-/g, "").slice(0, 10) : String(Date.now()).slice(-10)),
       label: "Новый вопрос", placeholder: "", type, required: false,
       options: type === "select" ? ["Вариант 1", "Вариант 2"] : [],
@@ -1825,7 +1901,7 @@ function bindAcademyForm() {
   });
   document.querySelectorAll("#views .fb-field [data-act]").forEach(el => {
     const i = +el.closest(".fb-field").dataset.fi;
-    const fl = acDraft.fields[i];
+    const fl = draft.fields[i];
     if (!fl) return;
     const act = el.dataset.act;
     if (act === "label") el.oninput = e => fl.label = e.target.value;
@@ -1837,9 +1913,9 @@ function bindAcademyForm() {
       if (fl.type !== "select") fl.options = [];
       rerender();
     };
-    if (act === "up") el.onclick = () => { [acDraft.fields[i - 1], acDraft.fields[i]] = [acDraft.fields[i], acDraft.fields[i - 1]]; rerender(); };
-    if (act === "down") el.onclick = () => { [acDraft.fields[i + 1], acDraft.fields[i]] = [acDraft.fields[i], acDraft.fields[i + 1]]; rerender(); };
-    if (act === "del") el.onclick = () => { acDraft.fields.splice(i, 1); rerender(); };
+    if (act === "up") el.onclick = () => { [draft.fields[i - 1], draft.fields[i]] = [draft.fields[i], draft.fields[i - 1]]; rerender(); };
+    if (act === "down") el.onclick = () => { [draft.fields[i + 1], draft.fields[i]] = [draft.fields[i], draft.fields[i + 1]]; rerender(); };
+    if (act === "del") el.onclick = () => { draft.fields.splice(i, 1); rerender(); };
     if (act === "opt") el.oninput = e => fl.options[+el.dataset.oi] = e.target.value;
     if (act === "optadd") el.onclick = () => { fl.options.push("Вариант " + (fl.options.length + 1)); rerender(); };
     if (act === "optdel") el.onclick = () => { fl.options.splice(+el.dataset.oi, 1); rerender(); };

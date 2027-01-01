@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>LSPD Center · Evolve RP — Полицейская Академия (Saint-Louis)</title>
-  <meta name="description" content="Официальный портал LSPD Evolve RP (Saint-Louis): требования и набор в Полицейскую Академию, подача заявления онлайн.">
+  <title>LSPD Center · Evolve RP (Saint-Louis)</title>
+  <meta name="description" content="LSPD Center · Evolve RP (Saint-Louis) — официальный портал департамента полиции Лос-Сантоса: требования и онлайн-заявления на контрактную службу и в Полицейскую Академию, проверка статуса заявки.">
   <link rel="stylesheet" href="styles.css">
   <link rel="stylesheet" href="landing.css">
 </head>
@@ -18,14 +18,14 @@
   </div>
   <div class="sparkles" id="sparkles" aria-hidden="true"></div>
 
-  <!-- Навигация: логотип + единственная вкладка «Отдел PTD» (закрытый раздел /ptd) -->
+  <!-- Навигация: логотип + единственная вкладка «LSPD OS» — закрытый раздел /ptd -->
   <header class="topbar glass">
-    <div class="brand-row">
+    <a class="brand-row brand-link" href="./" title="LSPD Center · Evolve RP (Saint-Louis)">
       <div class="badge-lspd small">LSPD</div>
       <div class="brand-text">Center <em>· Evolve RP</em></div>
-    </div>
+    </a>
     <nav class="land-nav">
-      <a class="tab land-nav-link" href="ptd/" title="Закрытый раздел PTD — вход для сотрудников">🛡 Отдел PTD</a>
+      <a class="tab land-nav-link" href="ptd/" title="LSPD OS — закрытый раздел департамента, вход для сотрудников">🛡 LSPD OS</a>
     </nav>
   </header>
 
@@ -34,25 +34,164 @@
     <!-- Hero -->
     <section class="glass card hero pop-in">
       <span class="chip rank">Сервер Saint-Louis · Evolve RP</span>
-      <h1 class="grad-text">Полицейский Департамент Лос-Сантоса</h1>
+      <h1 class="grad-text">LSPD Center · Evolve RP (Saint-Louis)</h1>
+      <p class="hero-lead">
+        <b>LSPD — правоохранительное агентство штата Сент-Луис, отвечающее за поддержание
+        общественного порядка на территории города Лос-Сантос.</b>
+      </p>
       <p class="hero-sub">
-        LSPD — силовая структура штата: патрулирование улиц, борьба с преступностью и защита
-        граждан Лос-Сантоса. Учебный отдел <b>PTD</b> готовит новобранцев: инструкторы проводят
-        лекции, теорию, практику ареста и трафик-стопы, а руководство принимает экзамены и ведёт
-        журнал личного состава.
+        Департамент ведёт набор по двум независимым направлениям — <b>Контрактная служба</b>
+        (приём опытных сотрудников по контракту) и <b>Полицейская Академия</b> (обучение
+        новобранцев силами учебного отдела PTD). Выберите направление, проверьте требования
+        и подайте заявление онлайн.
       </p>
       <div class="land-stats">
         <div class="land-stat"><b>LSPD</b><span>Департамент полиции</span></div>
         <div class="land-stat"><b>PTD</b><span>Учебный отдел</span></div>
-        <div class="land-stat"><b>Академия</b><span>Набор открыт</span></div>
+        <div class="land-stat"><b id="statContract">—</b><span>Контрактная служба</span></div>
+        <div class="land-stat"><b id="statAcademy">—</b><span>Полицейская Академия</span></div>
       </div>
       <div class="fb-toolbar hero-actions">
-        <a class="btn btn-primary shine" href="#apply">Подать заявление <span class="arrow">→</span></a>
-        <a class="btn" href="#requirements">Требования</a>
+        <a class="btn btn-primary shine" href="#contract">Контрактная служба <span class="arrow">→</span></a>
+        <a class="btn btn-primary shine" href="#academy">Полицейская Академия <span class="arrow">→</span></a>
+        <a class="btn btn-ghost" href="#status">Проверить статус заявки</a>
       </div>
     </section>
 
-    <!-- Структура департамента и академии -->
+    <!-- ================= Два независимых направления приёма ================= -->
+    <h2 class="section-title grad-text" id="apply">Приём в департамент</h2>
+    <div class="land-apply-grid">
+
+      <!-- ---------- Раздел 1: Контрактная служба (по умолчанию ЗАКРЫТА) ---------- -->
+      <section class="glass card land-app" id="contract" data-kind="contract">
+        <div class="app-head">
+          <h3>📄 Контрактная служба</h3>
+          <span class="chip st st-closed" data-role="badge">● ЗАКРЫТА</span>
+        </div>
+        <p class="muted app-desc" data-role="desc">Контрактная служба — приём опытных игроков по контракту. Форма подачи заявления откроется, когда руководство департамента включит набор.</p>
+
+        <div class="app-req">
+          <span class="app-req-title">Требования для принятия на контрактную службу</span>
+          <ul class="land-checklist">
+            <li>✔ Проживать в штате не менее 15-ти месяцев. <code>[15 lvl]</code></li>
+            <li>✔ Грамотность, адекватность &amp; отсутствие дефектов речи.</li>
+            <li>✔ Иметь полный пакет лицензий. <code>[оружие, водительское удостоверение, пилотирование]</code></li>
+            <li>✔ Профессиональные навыки стрельбы из Desert Eagle &amp; M4. <code>[/myskill — Desert Eagle &amp; M4 = 100%]</code></li>
+            <li>✔ Не состоять в чёрном списке департамента.</li>
+            <li>✔ Иметь законопослушность не менее 30-ти.</li>
+            <li>✔ Не иметь проблем с законом. <code>[отсутствие розыска и запрещённых веществ]</code></li>
+          </ul>
+        </div>
+
+        <!-- Приём закрыт: вместо формы — плашка (переключатель в /ptd) -->
+        <div class="land-closed hidden" data-role="closed">
+          <b>⏸ Приём заявлений на контрактную службу временно закрыт</b>
+          <span>Руководство департамента приостановило набор по контракту. Следите за объявлениями — кнопка подачи появится здесь снова.</span>
+        </div>
+
+        <button class="btn btn-primary shine hidden" type="button" data-role="openBtn">Подать заявление на контракт <span class="arrow">→</span></button>
+
+        <form class="land-form hidden" data-role="form" autocomplete="off" novalidate>
+          <!-- Поля формы рендерит landing.js по данным contract_form/current -->
+          <div class="grid" style="gap:14px" data-role="fields"></div>
+
+          <!-- Honeypot: скрытое поле-ловушка для ботов (реальные пользователи его не видят) -->
+          <div class="hp-field" aria-hidden="true">
+            <label>Не заполняйте это поле<input type="text" data-role="hp" tabindex="-1" autocomplete="off"></label>
+          </div>
+
+          <!-- Мини-капча (вопрос приходит с сервера, ответ проверяется на сервере) -->
+          <div class="glass land-captcha">
+            <label class="field" style="margin:0">
+              <span data-role="captchaLabel">Контрольный вопрос…</span>
+              <input type="number" inputmode="numeric" data-role="captcha" placeholder="Ваш ответ" required>
+            </label>
+            <button class="btn btn-ghost btn-sm" type="button" data-role="captchaRefresh" title="Другой вопрос">⟳</button>
+          </div>
+
+          <div class="fb-toolbar">
+            <button class="btn btn-primary shine" type="submit" data-role="submit">Отправить <span class="arrow">→</span></button>
+            <button class="btn btn-ghost" type="button" data-role="clear">Очистить форму</button>
+          </div>
+          <div class="form-error" data-role="error" hidden></div>
+        </form>
+
+        <!-- Результат отправки -->
+        <div class="glass land-result hidden" data-role="result"></div>
+      </section>
+
+      <!-- ---------- Раздел 2: Полицейская Академия (по умолчанию ОТКРЫТА) ---------- -->
+      <section class="glass card land-app" id="academy" data-kind="academy">
+        <div class="app-head">
+          <h3>🎓 Полицейская Академия</h3>
+          <span class="chip st st-open" data-role="badge">● ОТКРЫТА</span>
+        </div>
+        <p class="muted app-desc" data-role="desc">Академия — обучение новобранцев: лекция, теория, арест и 10-55. Подайте заявление — руководство PTD рассмотрит анкету.</p>
+
+        <div class="app-req">
+          <span class="app-req-title">Требования для вступления в Академию</span>
+          <ul class="land-checklist">
+            <li>✔ Проживать в штате не менее 9 месяцев. <code>[9 LVL]</code></li>
+            <li>✔ Быть законопослушным — не менее 20 законопослушности.</li>
+            <li>✔ Не находиться в чёрном списке департамента.</li>
+            <li>✔ Иметь отличные навыки стрельбы с оружия. <code>[Desert Eagle &amp; M4 — 100%]</code></li>
+            <li>✔ Иметь действующие лицензии на управление наземным и воздушным транспортом, лицензию на оружие.</li>
+          </ul>
+        </div>
+
+        <!-- Приём закрыт: вместо формы — плашка (переключатель в /ptd) -->
+        <div class="land-closed hidden" data-role="closed">
+          <b>⏸ Приём заявлений в Полицейскую Академию временно закрыт</b>
+          <span>Руководство департамента приостановило набор. Следите за объявлениями — кнопка подачи появится здесь снова.</span>
+        </div>
+
+        <button class="btn btn-primary shine hidden" type="button" data-role="openBtn">Подать заявление в Академию <span class="arrow">→</span></button>
+
+        <form class="land-form hidden" data-role="form" autocomplete="off" novalidate>
+          <!-- Поля формы рендерит landing.js по данным academy_form/current -->
+          <div class="grid" style="gap:14px" data-role="fields"></div>
+
+          <div class="hp-field" aria-hidden="true">
+            <label>Не заполняйте это поле<input type="text" data-role="hp" tabindex="-1" autocomplete="off"></label>
+          </div>
+
+          <div class="glass land-captcha">
+            <label class="field" style="margin:0">
+              <span data-role="captchaLabel">Контрольный вопрос…</span>
+              <input type="number" inputmode="numeric" data-role="captcha" placeholder="Ваш ответ" required>
+            </label>
+            <button class="btn btn-ghost btn-sm" type="button" data-role="captchaRefresh" title="Другой вопрос">⟳</button>
+          </div>
+
+          <div class="fb-toolbar">
+            <button class="btn btn-primary shine" type="submit" data-role="submit">Отправить <span class="arrow">→</span></button>
+            <button class="btn btn-ghost" type="button" data-role="clear">Очистить форму</button>
+          </div>
+          <div class="form-error" data-role="error" hidden></div>
+        </form>
+
+        <div class="glass land-result hidden" data-role="result"></div>
+      </section>
+
+    </div>
+
+
+    <!-- ================= Проверка статуса заявки (оба направления) ================= -->
+    <section id="status" class="glass card land-card pop-in">
+      <h2 class="grad-text">🔎 Статус вашей заявки</h2>
+      <p class="muted" style="margin-bottom:12px">
+        Введите игровой никнейм — покажем, куда подана заявка (<b>Академия</b> или <b>Контракт</b>),
+        её статус и комментарий проверяющего.
+      </p>
+      <div class="fb-toolbar">
+        <label class="field" style="flex:2;min-width:200px;margin:0"><span>Игровой никнейм</span>
+          <input id="sf_nick" type="text" placeholder="John_Carter" maxlength="41"></label>
+        <button class="btn" type="button" id="sf_check">Проверить статус</button>
+      </div>
+      <div id="sf_result" class="land-status hidden"></div>
+    </section>
+
+    <!-- Структура департамента и программа академии -->
     <section class="land-grid">
       <div class="glass card land-card">
         <h3>🏛 Структура департамента</h3>
@@ -64,7 +203,7 @@
         </ul>
       </div>
       <div class="glass card land-card">
-        <h3>🎓 Полицейская Академия</h3>
+        <h3>🎓 Программа Полицейской Академии</h3>
         <ul class="land-list">
           <li><b>Лекция</b> — основы работы департамента и регламента.</li>
           <li><b>Теория</b> — законы штата: УК, АК, ФП.</li>
@@ -74,68 +213,11 @@
       </div>
     </section>
 
-    <!-- Требования -->
-    <section id="requirements" class="glass card land-card pop-in">
-      <h2 class="grad-text">Требования для вступления в Академию</h2>
-      <ul class="land-checklist">
-        <li>✅ <b>Прописка в штате</b> — постоянное проживание в Сан-Луисе (действующий договор).</li>
-        <li>✅ <b>Законопослушность</b> — отсутствие судимостей и активных розысков.</li>
-        <li>✅ <b>Лицензии</b> — водительские права и лицензия на оружие.</li>
-        <li>✅ <b>Медицинская карта</b> — пройденная медкомиссия (годен к службе).</li>
-        <li>✅ <b>Знание базовых законов</b> — УК, АК и ФП (Федеральный Протокол).</li>
-        <li>✅ <b>Возраст</b> — адекватный OOC-возраст и понимание RP-правил сервера.</li>
-      </ul>
-      <div class="hint" style="margin-top:10px">Все требования подтверждаются скриншотами: <code>/pass</code> + <code>/time</code>, <code>/licenses</code> + <code>/time</code> и выписка из тира <code>/myskill</code> + <code>/time</code>.</div>
-    </section>
-    <!-- Подача заявления в Академию (публично; список полей загружается из БД) -->
-    <section id="apply" class="glass card land-card pop-in">
-      <h2 class="grad-text" id="af_title">Заявление в Полицейскую Академию LSPD</h2>
-      <p class="muted" id="af_desc" style="margin-bottom:14px">Загрузка формы…</p>
-
-      <!-- Набор закрыт: вместо формы показывается плашка (переключатель в /ptd) -->
-      <div id="afClosed" class="land-closed hidden">
-        <b>⏸ Набор в Полицейскую Академию приостановлен</b>
-        <span>Руководство PTD временно закрыло приём заявок. Следите за объявлениями — форма появится здесь снова.</span>
-      </div>
-
-      <form id="applyForm" class="land-form" autocomplete="off" novalidate>
-        <!-- Поля формы рендерит landing.js по данным academy_form/current -->
-        <div id="afFields" class="grid" style="gap:14px"></div>
-
-        <!-- Honeypot: скрытое поле-ловушка для ботов (реальные пользователи его не видят) -->
-        <div class="hp-field" aria-hidden="true">
-          <label>Не заполняйте это поле<input id="af_website" name="website_url" type="text" tabindex="-1" autocomplete="off"></label>
-        </div>
-
-        <!-- Мини-капча (вопрос приходит с сервера, ответ проверяется на сервере) -->
-        <div class="glass land-captcha">
-          <label class="field" style="margin:0">
-            <span id="af_captcha_label">Контрольный вопрос…</span>
-            <input id="af_captcha" type="number" inputmode="numeric" placeholder="Ваш ответ" required>
-          </label>
-          <button class="btn btn-ghost btn-sm" type="button" id="af_captcha_refresh" title="Другой вопрос">⟳</button>
-        </div>
-
-        <div class="fb-toolbar">
-          <button class="btn btn-primary shine" type="submit" id="af_submit">Отправить <span class="arrow">→</span></button>
-          <button class="btn btn-ghost" type="button" id="af_clear">Очистить форму</button>
-        </div>
-        <div id="af_error" class="form-error" hidden></div>
-      </form>
-
-      <!-- Результат отправки -->
-      <div id="af_result" class="glass land-result hidden"></div>
-
-      <!-- Проверка статуса заявки по никнейму -->
-      <hr class="divider" style="margin:18px 0">
-      <h3 style="font-size:17px;margin-bottom:8px">🔎 Статус вашей заявки</h3>
-      <div class="fb-toolbar" style="align-items:flex-end">
-        <label class="field" style="flex:2;min-width:200px;margin:0"><span>Игровой никнейм</span>
-          <input id="sf_nick" type="text" placeholder="John_Carter" maxlength="41"></label>
-        <button class="btn" type="button" id="sf_check">Проверить статус</button>
-      </div>
-      <div id="sf_result" class="land-status hidden"></div>
-    </section>
+    <div class="glass card hint">
+      Скриншоты загружайте на Imgur (<code>imgur.com</code>) или Yapx (<code>yapx.ru</code>) вместе с командой <code>/time</code>:
+      <code>/pass</code>, <code>/licenses</code> и выписка из тира <code>/myskill</code>. Заявки рассматривает руководство PTD в разделе
+      <a class="link-grad" href="ptd/">LSPD OS</a>; статус и комментарий проверяющего появятся в блоке «Статус вашей заявки».
+    </div>
 
   </main>
 
@@ -143,3 +225,4 @@
   <script type="module" src="landing.js"></script>
 </body>
 </html>
+

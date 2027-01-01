@@ -1,9 +1,13 @@
 "use strict";
 
 /* ============ LSPD Center — публичная главная страница (Evolve RP) ============ */
-/* Без авторизации: hero, требования, форма заявления в Полицейскую Академию
-   и проверка статуса. Список полей формы приходит из БД (academy_form/current),
-   поэтому руководство меняет его в /ptd без правки кода. */
+/* Без авторизации. На главной ДВА независимых направления приёма:
+     • 📄 Контрактная служба  — форма contract_form/current → заявки contract_apps
+     • 🎓 Полицейская Академия — форма academy_form/current  → заявки academy_apps
+   Список полей и статус приёма (Открыт / Закрыт) задаёт руководство в /ptd,
+   поэтому обе формы меняются без правки кода. Антиспам у каждой формы свой:
+   honeypot, контрольный вопрос, кулдаун 10 минут и блокировка дублей (на сервере).
+   Проверка статуса ищет заявку сразу по обоим направлениям. */
 
 import { firebaseConfig } from "./firebase-config.js";
 
@@ -34,14 +38,15 @@ function browserFp() {
   } catch { return ""; }
 }
 
-/* Локальный (браузерный) кулдаун между заявками — первая линия rate limit.
-   Авторитетная проверка остаётся на сервере (api/db.js, Firestore academy_rl). */
-const COOLDOWN_KEY = "lspd_acad_last_v1";
+/* Локальный (браузерный) кулдаун между заявками — отдельный для каждого
+   направления. Первая линия rate limit; авторитетная проверка — на сервере
+   (api/db.js: academy_rl/{направление + хэш IP/браузер}). */
 const APPLY_COOLDOWN_MS = 10 * 60 * 1000; // те же 10 минут, что и на сервере
-const markApplied = () => { try { localStorage.setItem(COOLDOWN_KEY, String(Date.now())); } catch { } };
-const lastApplyLeft = () => {
+const cooldownKey = kind => `lspd_apply_at_v1_${kind}`;
+const markApplied = kind => { try { localStorage.setItem(cooldownKey(kind), String(Date.now())); } catch { } };
+const lastApplyLeft = kind => {
   try {
-    const at = +localStorage.getItem(COOLDOWN_KEY) || 0;
+    const at = +localStorage.getItem(cooldownKey(kind)) || 0;
     return at > 0 ? APPLY_COOLDOWN_MS - (Date.now() - at) : 0;
   } catch { return 0; }
 };
@@ -97,30 +102,11 @@ function initSparkles() {
   box.innerHTML = html;
 }
 
-/* ---------- Капча ---------- */
-let captcha = null; // { a, b, issuedAt, mac }
-
-async function loadCaptcha() {
-  const label = document.getElementById("af_captcha_label");
-  const input = document.getElementById("af_captcha");
-  if (label) label.textContent = "Загрузка вопроса…";
-  if (input) input.value = "";
-  try {
-    captcha = await dbCall({ op: "academyCaptcha" }, { timeout: 9000, retries: 2 });
-    if (label) label.textContent = `Контрольный вопрос: сколько будет ${captcha.a} + ${captcha.b}? *`;
-  } catch (ex) {
-    captcha = null;
-    if (label) label.textContent = "Не удалось загрузить вопрос — нажмите ⟳";
-  }
-}
-
 /* ============================================================
-   Динамическая форма заявления (поля приходят из academy_form/current)
+   Карточка направления: форма, антиспам и отправка
    ============================================================ */
 const NICK_RE = /^[A-Za-zА-Яа-яЁё]{2,20}_[A-Za-zА-Яа-яЁё]{2,20}$/;
 const SCREEN_HOSTS = ["imgur.com", "yapx.ru", "ibb.co", "prnt.sc", "prntscr.com"];
-
-let FORM = null; // { title, description, open, fields: [{id,label,placeholder,type,required,options,system}] }
 
 function fieldHtml(f) {
   const req = f.required ? " *" : "";
@@ -137,48 +123,6 @@ function fieldHtml(f) {
   if (f.type === "screenshot")
     return `<label class="field">${head}<input type="url" data-fid="${esc(f.id)}" placeholder="${ph || "https://imgur.com/…"}" ${need}></label>`;
   return `<label class="field">${head}<input type="text" data-fid="${esc(f.id)}" placeholder="${ph}" maxlength="1000" ${need}></label>`;
-}
-
-function renderForm(form) {
-  FORM = form;
-  const title = document.getElementById("af_title");
-  const desc = document.getElementById("af_desc");
-  const box = document.getElementById("afFields");
-  const formEl = document.getElementById("applyForm");
-  const closed = document.getElementById("afClosed");
-  if (!form) { if (desc) desc.textContent = "Форма временно недоступна."; return; }
-  if (title) title.textContent = form.title || "Заявление в Полицейскую Академию LSPD";
-  if (desc) desc.textContent = form.description || "";
-  // Набор закрыт — вместо формы плашка о приостановке приёма
-  if (form.open === false) {
-    formEl?.classList.add("hidden");
-    closed?.classList.remove("hidden");
-    return;
-  }
-  closed?.classList.add("hidden");
-  formEl?.classList.remove("hidden");
-  if (box) box.innerHTML = (form.fields || []).map(fieldHtml).join("");
-}
-
-async function loadForm() {
-  const desc = document.getElementById("af_desc");
-  try {
-    const res = await dbCall({ op: "academyFormGet" }, { timeout: 9000, retries: 2 });
-    renderForm(res?.form || null);
-  } catch (ex) {
-    if (desc) desc.textContent = "Не удалось загрузить форму — обновите страницу позже.";
-    console.error("Форма Академии:", ex?.code || ex?.message || ex);
-  }
-}
-
-function collectAnswers() {
-  const out = {};
-  for (const f of FORM?.fields || []) {
-    const el = document.querySelector(`#afFields [data-fid="${f.id}"]`);
-    if (!el) continue;
-    out[f.id] = f.type === "number" ? (el.value === "" ? "" : Number(el.value)) : el.value.trim();
-  }
-  return out;
 }
 
 /* Клиентская валидация (сервер повторно проверяет по актуальной форме) */
@@ -210,95 +154,230 @@ function validateAnswers(form, answers) {
   return "";
 }
 
-/* ---------- Отправка заявления ---------- */
-function initApplyForm() {
-  const form = document.getElementById("applyForm");
-  if (!form) return;
-  const errBox = document.getElementById("af_error");
-  const submit = document.getElementById("af_submit");
-  const refresh = document.getElementById("af_captcha_refresh");
-  const clear = document.getElementById("af_clear");
-  if (refresh) refresh.onclick = loadCaptcha;
-
-  const showErr = m => { errBox.hidden = false; errBox.textContent = m; toast(m, "bad"); };
-  const hideErr = () => { errBox.hidden = true; errBox.textContent = ""; };
-
-  // «Очистить форму» — сброс полей, ошибок и результата проверки статуса
-  if (clear) clear.onclick = () => {
-    form.reset();
-    hideErr();
-    document.getElementById("sf_result")?.classList.add("hidden");
-    loadCaptcha();
+/* Одна карточка = одно направление. Разметка карточек одинаковая,
+   отличается только data-kind — поэтому логика общая. */
+function setupCard(root) {
+  const kind = root.dataset.kind;
+  const role = name => root.querySelector(`[data-role="${name}"]`);
+  const ui = {
+    badge: role("badge"), desc: role("desc"), closed: role("closed"), openBtn: role("openBtn"),
+    form: role("form"), fields: role("fields"), hp: role("hp"),
+    capLabel: role("captchaLabel"), capInput: role("captcha"), capRefresh: role("captchaRefresh"),
+    submit: role("submit"), clear: role("clear"), error: role("error"), result: role("result"),
   };
+  const state = { form: null, captcha: null, wanted: false }; // wanted = пользователь раскрыл форму
 
-  form.onsubmit = async e => {
+  const showErr = msg => { if (ui.error) { ui.error.hidden = false; ui.error.textContent = msg; } toast(msg, "bad"); };
+  const hideErr = () => { if (ui.error) { ui.error.hidden = true; ui.error.textContent = ""; } };
+
+  /* Контрольный вопрос грузим только когда он реально нужен (форма раскрыта) */
+  async function loadCaptcha() {
+    if (!state.wanted) return;
+    if (ui.capLabel) ui.capLabel.textContent = "Загрузка вопроса…";
+    if (ui.capInput) ui.capInput.value = "";
+    try {
+      state.captcha = await dbCall({ op: "academyCaptcha" }, { timeout: 9000, retries: 2 });
+      if (ui.capLabel)
+        ui.capLabel.textContent = `Контрольный вопрос: сколько будет ${state.captcha.a} + ${state.captcha.b}? *`;
+    } catch {
+      state.captcha = null;
+      if (ui.capLabel) ui.capLabel.textContent = "Не удалось загрузить вопрос — нажмите ⟳";
+    }
+  }
+
+  /* Отрисовка состояния: бейдж ОТКРЫТА/ЗАКРЫТА, плашка, кнопка, поля */
+  function paint() {
+    const form = state.form;
+    if (!form) return;
+    const open = form.open !== false;
+    if (ui.desc && form.description) ui.desc.textContent = form.description;
+    if (ui.badge) {
+      ui.badge.textContent = open ? "● ОТКРЫТА" : "● ЗАКРЫТА";
+      ui.badge.className = `chip st ${open ? "st-open" : "st-closed"}`;
+    }
+    if (ui.closed) ui.closed.classList.toggle("hidden", open);
+    if (!open) { // приём закрыт: только плашка, без кнопки и формы
+      ui.form?.classList.add("hidden");
+      ui.openBtn?.classList.add("hidden");
+      return;
+    }
+    if (ui.fields) ui.fields.innerHTML = (form.fields || []).map(fieldHtml).join("");
+    ui.openBtn?.classList.toggle("hidden", state.wanted);
+    ui.form?.classList.toggle("hidden", !state.wanted);
+  }
+
+  async function openForm() {
+    if (!state.form || state.form.open === false) return;
+    state.wanted = true;
+    paint();
+    await loadCaptcha();
+    ui.fields?.querySelector("input, select")?.focus();
+  }
+
+  function collectAnswers() {
+    const out = {};
+    for (const f of state.form?.fields || []) {
+      const el = root.querySelector(`[data-role="fields"] [data-fid="${f.id}"]`);
+      if (!el) continue;
+      out[f.id] = f.type === "number" ? (el.value === "" ? "" : Number(el.value)) : el.value.trim();
+    }
+    return out;
+  }
+
+  function showResult(res) {
+    const box = ui.result;
+    if (!box) return;
+    box.classList.remove("hidden");
+    box.innerHTML = `<b>Заявление отправлено ✅</b>
+      <span>Направление: <b>${esc(res.kindLabel || state.form?.kindLabel || "")}</b>. Игрок <b>${esc(res.nick)}</b> — заявка принята на рассмотрение.</span>
+      <span class="code">${esc(res.code)}</span>
+      <span class="muted">Сохраните код заявки. Статус можно проверить ниже по никнейму — он обновится сразу после решения руководства PTD.</span>
+      <button class="btn btn-sm" type="button" data-role="again">Отправить ещё одну заявку</button>`;
+    const again = box.querySelector('[data-role="again"]');
+    if (again) again.onclick = async () => {
+      box.classList.add("hidden");
+      ui.form?.reset();
+      hideErr();
+      state.captcha = null;
+      state.wanted = true;
+      paint();
+      await loadCaptcha();
+      ui.form?.classList.remove("hidden");
+      ui.openBtn?.classList.add("hidden");
+    };
+    const sf = document.getElementById("sf_nick");
+    if (sf) sf.value = res.nick;
+  }
+
+  async function submit(e) {
     e.preventDefault();
     hideErr();
-    if (!FORM) return showErr("Форма ещё не загружена — обновите страницу.");
-    if (FORM.open === false) return showErr("Набор в Академию приостановлен.");
+    const form = state.form;
+    if (!form) return showErr("Форма ещё не загружена — обновите страницу.");
+    if (form.open === false) return showErr("Приём заявлений по этому направлению приостановлен.");
 
     const answers = collectAnswers();
-    const bad = validateAnswers(FORM, answers);
+    const bad = validateAnswers(form, answers);
     if (bad) return showErr(bad);
 
-    const websiteUrl = document.getElementById("af_website")?.value.trim() ?? ""; // honeypot
-    const answer = document.getElementById("af_captcha").value.trim();
-    if (!captcha) return showErr("Контрольный вопрос не загружен — нажмите ⟳ и попробуйте снова.");
-    if (answer === "") return showErr("Ответьте на контрольный вопрос.");
+    const websiteUrl = ui.hp?.value.trim() ?? ""; // honeypot
+    const value = ui.capInput?.value.trim() ?? "";
+    if (!state.captcha) return showErr("Контрольный вопрос не загружен — нажмите ⟳ и попробуйте снова.");
+    if (value === "") return showErr("Ответьте на контрольный вопрос.");
 
-    const leftMs = lastApplyLeft();
+    const leftMs = lastApplyLeft(kind);
     if (leftMs > 0)
       return showErr(`Заявку можно отправлять не чаще раза в 10 минут. Повторите через ${Math.ceil(leftMs / 60000)} мин.`);
 
-    const original = submit.innerHTML;
-    submit.disabled = true;
-    submit.innerHTML = "⏳ Отправка...";
+    const original = ui.submit.innerHTML;
+    ui.submit.disabled = true;
+    ui.submit.innerHTML = "⏳ Отправка...";
     try {
+      const c = state.captcha;
       const res = await dbCall({
         op: "academyApply",
         data: {
+          kind,
           answers,
           websiteUrl,
           fp: browserFp(),
-          captcha: { a: captcha.a, b: captcha.b, issuedAt: captcha.issuedAt, mac: captcha.mac, answer: +answer },
+          captcha: { a: c.a, b: c.b, issuedAt: c.issuedAt, mac: c.mac, answer: +value },
         },
       }, { timeout: 15000, retries: 0 });
-      markApplied();
+      markApplied(kind);
+      state.wanted = false;
+      ui.form.classList.add("hidden");
+      ui.openBtn?.classList.add("hidden");
       if (res?.submitted === false) { // сработал honeypot — молчаливый «успех»
-        form.classList.add("hidden");
         toast("Заявление отправлено", "ok");
         return;
       }
-      form.classList.add("hidden");
-      const box = document.getElementById("af_result");
-      box.classList.remove("hidden");
-      box.innerHTML = `<b>Заявление отправлено ✅</b>
-        <span>Игрок <b>${esc(res.nick)}</b>, заявка принята на рассмотрение.</span>
-        <span class="code">${esc(res.code)}</span>
-        <span class="muted">Сохраните код заявки. Статус можно проверить ниже по никнейму — он обновится сразу после решения руководства PTD.</span>
-        <button class="btn btn-sm" type="button" id="af_again">Отправить ещё одну заявку</button>`;
-      const again = document.getElementById("af_again");
-      if (again) again.onclick = () => {
-        box.classList.add("hidden");
-        form.reset();
-        form.classList.remove("hidden");
-        loadCaptcha();
-      };
+      showResult(res);
       toast("Заявление отправлено!", "ok");
-      const sf = document.getElementById("sf_nick");
-      if (sf) sf.value = res.nick;
     } catch (ex) {
       showErr(ex?.message || "Не удалось отправить заявление.");
       if (["captcha-wrong", "captcha-invalid", "captcha-expired"].includes(ex?.code)) loadCaptcha();
-      if (ex?.code === "recruitment-closed") loadForm(); // набор закрыли только что
+      if (ex?.code === "recruitment-closed") loadForms(); // приём закрыли только что
     }
-    submit.disabled = false;
-    submit.innerHTML = original;
+    ui.submit.disabled = false;
+    ui.submit.innerHTML = original;
+  }
+
+  if (ui.openBtn) ui.openBtn.onclick = openForm;
+  if (ui.capRefresh) ui.capRefresh.onclick = loadCaptcha;
+  if (ui.clear) ui.clear.onclick = async () => {
+    ui.form?.reset();
+    hideErr();
+    state.captcha = null;
+    await loadCaptcha();
+  };
+  if (ui.form) ui.form.onsubmit = submit;
+
+  return {
+    root,
+    kind,
+    setForm(form) { state.form = form; paint(); },
+    isOpen: () => !!state.form && state.form.open !== false,
   };
 }
 
-/* ---------- Проверка статуса по никнейму ---------- */
+/* ============================================================
+   Загрузка обеих форм + статусы в шапке героя
+   ============================================================ */
+let cards = [];
+const cardByKind = k => cards.find(c => c.kind === k);
+
+function updateStats(forms) {
+  const set = (id, form) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    if (!form) { el.textContent = "—"; return; }
+    const open = form.open !== false;
+    el.textContent = open ? "Открыта" : "Закрыта";
+    el.style.color = open ? "var(--ok)" : "var(--bad)";
+  };
+  set("statContract", forms.contract);
+  set("statAcademy", forms.academy);
+}
+
+async function loadForms() {
+  try {
+    const res = await dbCall({ op: "academyFormGet" }, { timeout: 9000, retries: 2 });
+    // Сервер отдаёт обе формы (forms); форма Академии продублирована в form — совместимость
+    const forms = res?.forms || (res?.form ? { academy: res.form } : {});
+    for (const key of Object.keys(forms)) cardByKind(key)?.setForm(forms[key]);
+    updateStats(forms);
+  } catch (ex) {
+    console.error("Формы заявлений:", ex?.code || ex?.message || ex);
+    cards.forEach(c => {
+      const d = c.root.querySelector('[data-role="desc"]');
+      if (d) d.textContent = "Не удалось загрузить данные формы — обновите страницу позже.";
+    });
+  }
+}
+
+/* ============================================================
+   Проверка статуса по никнейму (ищет заявку в обоих направлениях)
+   ============================================================ */
 const ST_CLASS = { pending: "pending", approved: "approved", rejected: "rejected" };
+const KIND_CLASS = { academy: "kind-academy", contract: "kind-contract" };
+const KIND_ICON = { academy: "🎓", contract: "📄" };
+
+function appStatusHtml(a) {
+  return `
+    <div class="status-app">
+      <div class="status-row">
+        <span class="chip kind ${KIND_CLASS[a.kind] || "neutral"}">${KIND_ICON[a.kind] || "📄"} ${esc(a.kindFullRu || a.kindRu || "Заявка")}</span>
+        <b>${esc(a.nick)}</b>
+        <span class="chip ${ST_CLASS[a.status] || "neutral"}">● ${esc(a.statusRu || a.status)}</span>
+      </div>
+      <span class="muted" style="font-size:12.5px">
+        Подана: ${fmt(a.createdAt)}${a.reviewedAt ? ` · Решение: ${fmt(a.reviewedAt)}` : ""}${a.reviewedBy ? ` · Проверил: ${esc(a.reviewedBy)}` : ""}
+      </span>
+      ${a.comment ? `<div class="comment"><b>Комментарий проверяющего:</b><br>${esc(a.comment)}</div>` : ""}
+      ${a.status === "pending" ? `<span class="hint">Заявка ещё рассматривается. Проверьте статус позже — решение появится здесь.</span>` : ""}
+    </div>`;
+}
 
 function initStatusCheck() {
   const btn = document.getElementById("sf_check");
@@ -313,15 +392,9 @@ function initStatusCheck() {
     btn.textContent = "⏳ Проверка...";
     try {
       const st = await dbCall({ op: "academyStatus", nick }, { timeout: 9000, retries: 0 });
+      const apps = Array.isArray(st?.apps) && st.apps.length ? st.apps : [st];
       box.classList.remove("hidden");
-      box.innerHTML = `
-        <div class="status-row">
-          <b>${esc(st.nick)}</b>
-          <span class="chip ${ST_CLASS[st.status] || "neutral"}">● ${esc(st.statusRu || st.status)}</span>
-        </div>
-        <span class="muted" style="font-size:12.5px">Подана: ${fmt(st.createdAt)}${st.reviewedAt ? ` · Решение: ${fmt(st.reviewedAt)}` : ""}</span>
-        ${st.comment ? `<div class="comment"><b>Комментарий проверяющего${st.reviewedBy ? ` (${esc(st.reviewedBy)})` : ""}:</b><br>${esc(st.comment)}</div>` : ""}
-        ${st.status === "pending" ? `<span class="hint">Заявка ещё рассматривается. Проверьте статус позже — решение появится здесь.</span>` : ""}`;
+      box.innerHTML = apps.map(appStatusHtml).join("");
     } catch (ex) {
       box.classList.remove("hidden");
       box.innerHTML = `<span class="form-error">${esc(ex?.message || "Заявка не найдена.")}</span>`;
@@ -335,7 +408,6 @@ function initStatusCheck() {
 
 /* ---------- Инициализация ---------- */
 initSparkles();
-initApplyForm();
+cards = [...document.querySelectorAll(".land-app[data-kind]")].map(setupCard);
 initStatusCheck();
-loadForm();
-loadCaptcha();
+loadForms();

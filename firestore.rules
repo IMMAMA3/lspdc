@@ -138,6 +138,13 @@ service cloud.firestore {
       allow write: if request.auth != null;
     }
 
+    // Заявки на контрактную службу — отдельная коллекция второго направления.
+    // Та же схема: пишет/читает только шлюз /api/db (антимпам — в api/db.js).
+    match /contract_apps/{id} {
+      allow read: if request.auth != null;
+      allow write: if request.auth != null;
+    }
+
     // Техническая коллекция rate limit (хэш IP+браузер → время последней заявки)
     match /academy_rl/{id} {
       allow read, write: if request.auth != null;
@@ -147,6 +154,11 @@ service cloud.firestore {
     // Читает публичная главная через шлюз (анонимная сессия), пишет руководство
     // с правом can_edit_academy_form — проверка в api/db.js (opAcademyFormSave).
     match /academy_form/{doc} {
+      allow read, write: if authOk();
+    }
+
+    // Динамическая форма Контрактной службы — второе независимое направление.
+    match /contract_form/{doc} {
       allow read, write: if authOk();
     }
 
