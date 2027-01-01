@@ -100,6 +100,16 @@ async function refreshSession(refreshToken) {
 
 async function ensureAuth(body) {
   const c = body.auth || {};
+  const exp = c.idToken ? (jwtPayload(c.idToken).exp || 0) : 0;
+  if (c.idToken && c.refreshToken && exp - 30 > Date.now() / 1000) {
+    const localId = jwtPayload(c.idToken).user_id || c.localId || "";
+    if (localId) return { auth: { idToken: c.idToken, refreshToken: c.refreshToken, localId, renewed: false } };
+  }
+  if (c.refreshToken) {
+    try { return { auth: { ...(await refreshSession(c.refreshToken)), renewed: true } }; } catch { /* создадим новую */ }
+  }
+  return { auth: { ...(await anonSignUp()), renewed: true } };
+}
 
 /* ---------- Firestore REST от имени сессии (Authorization: Bearer idToken) ---------- */
 function makeDb(auth) {
@@ -1032,15 +1042,4 @@ export default async function handler(request) {
     return json({ ...errRes(code, msgMap[code] || ex?.message || "Ошибка обращения к базе.", code === "unauthenticated" ? 401 : 502),
       auth: authOut(auth) });
   }
-}
-
-  const exp = c.idToken ? (jwtPayload(c.idToken).exp || 0) : 0;
-  if (c.idToken && c.refreshToken && exp - 30 > Date.now() / 1000) {
-    const localId = jwtPayload(c.idToken).user_id || c.localId || "";
-    if (localId) return { auth: { idToken: c.idToken, refreshToken: c.refreshToken, localId, renewed: false } };
-  }
-  if (c.refreshToken) {
-    try { return { auth: { ...(await refreshSession(c.refreshToken)), renewed: true } }; } catch { /* создадим новую */ }
-  }
-  return { auth: { ...(await anonSignUp()), renewed: true } };
 }
