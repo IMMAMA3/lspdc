@@ -87,6 +87,8 @@ const FIELD_TYPES = [
   { v: "select",   label: "Выпадающий список" },
   { v: "number",   label: "Число" },
 ];
+/* Типы полей, у которых есть список вариантов (options) */
+const LIST_TYPES = ["radio", "checkbox", "select"];
 
 /* ---------- Состав PTD (Google Таблица) ---------- */
 const PTD_SHEET_URL = "https://docs.google.com/spreadsheets/d/1iDhco5k9M7qyciV6CwlgwHx-V4OL3dmTYrGCyASusUU/gviz/tq?tqx=out:json&gid=1460797577";
@@ -248,7 +250,24 @@ const posBadge = u => {
   const cls = pos === "developer" ? "pos-dev" : "pos-" + (POSITIONS[pos]?.level || 1);
   return `<span class="chip pos ${cls}">${POS_ICON[pos] || "•"} ${esc(pos === "developer" ? "Developer" : (POSITIONS[pos]?.title || u.rank || "—"))}</span>`;
 };
-const examField = () => (S.form?.fields || []).find(f => f.type === "radio") || null;
+/* Варианты поля (options) — только непустые строки, без дублей */
+const fieldOptions = f => {
+  const seen = new Set();
+  return (Array.isArray(f?.options) ? f.options : [])
+    .map(o => String(o ?? "").trim())
+    .filter(o => (o && !seen.has(o) ? (seen.add(o), true) : false));
+};
+/* Поле «Тип экзамена»: по названию → по слову «экзамен» → по id → первое поле со списком.
+   Именно его варианты задают выплаты на вкладке «Выплаты». */
+const examField = () => {
+  const list = (S.form?.fields || []).filter(f => LIST_TYPES.includes(f.type) && fieldOptions(f).length);
+  return list.find(f => /тип\s+экзамена/i.test(String(f.label || "")))
+    || list.find(f => /экзамен/i.test(String(f.label || "")))
+    || list.find(f => /exam/i.test(String(f.id || "")))
+    || list[0] || null;
+};
+/* Все сохранённые варианты поля «Тип экзамена» (в порядке формы, без дублей) */
+const examOptions = () => fieldOptions(examField());
 const balanceOf = id => S.balances[id] || 0;
 
 function defaultForm() {
@@ -1243,13 +1262,29 @@ function openReview(id, editMode, approveMode = false, rejectMode = false) {
 /* ---------- Конструктор форм (как в Google Forms) ---------- */
 let draft = null;
 
+/* Копия формы для редактирования: у списочных полей всегда есть массив options
+   (в старых сохранённых формах он мог потеряться — тогда восстановим пустым). */
+const draftFrom = src => {
+  const copy = JSON.parse(JSON.stringify(src || {}));
+  delete copy.id;
+  copy.title = String(copy.title || "");
+  copy.description = String(copy.description || "");
+  copy.fields = (Array.isArray(copy.fields) ? copy.fields : []).map(fl => ({
+    ...fl,
+    id: fl.id || uid(),
+    type: fl.type || "text",
+    label: String(fl.label || ""),
+    required: !!fl.required,
+    options: LIST_TYPES.includes(fl.type)
+      ? (Array.isArray(fl.options) ? fl.options.map(o => String(o ?? "")) : [])
+      : [],
+  }));
+  return copy;
+};
+
 function viewBuilder() {
   if (!S.form && !isDev()) return `<div class="page-head"><h2 class="grad-text">🧩 Конструктор форм</h2></div>` + noForm();
-  if (!draft) {
-    const src = S.form || defaultForm();
-    draft = JSON.parse(JSON.stringify(src));
-    delete draft.id;
-  }
+  if (!draft) draft = draftFrom(S.form || defaultForm());
   const f = draft;
   const fieldCard = (fl, i) => `
   <div class="fb-field glass" data-i="${i}">
@@ -1265,13 +1300,14 @@ function viewBuilder() {
         <button class="btn btn-bad" data-act="del">✕</button>
       </div>
     </div>
-    ${["radio", "checkbox", "select"].includes(fl.type) ? `
+    ${LIST_TYPES.includes(fl.type) ? `
       <div class="grid" style="gap:8px">
         ${fl.options.map((o, oi) => `<div class="opt-row">
             <span>${fl.type === "checkbox" ? "☑" : "○"}</span>
-            <input type="text" data-act="opt" data-oi="${oi}" value="${esc(o)}" placeholder="Вариант ${oi + 1}">
-            <button class="btn btn-bad" data-act="optdel" data-oi="${oi}">✕</button>
+            <input type="text" data-act="opt" data-oi="${oi}" value="${esc(o)}" placeholder="Вариант ${oi + 1}" maxlength="120">
+            <button class="btn btn-bad" data-act="optdel" data-oi="${oi}" title="Удалить вариант">✕</button>
           </div>`).join("")}
+        ${fl.options.length ? "" : `<span class="hint">Вариантов пока нет — нажмите «＋ Вариант», чтобы добавить.</span>`}
         <button class="btn optadd" data-act="optadd">＋ Вариант</button>
       </div>` : ""}
   </div>`;
@@ -1300,11 +1336,7 @@ function viewBuilder() {
 }
 
 function bindBuilder() {
-  if (!draft) {
-    const src = S.form || defaultForm();
-    draft = JSON.parse(JSON.stringify(src));
-    delete draft.id;
-  }
+  if (!draft) draft = draftFrom(S.form || defaultForm());
   const rerender = () => { renderNav(); renderView(); };
 
   document.getElementById("fbTitle").oninput = e => draft.title = e.target.value;
@@ -1312,17 +1344,35 @@ function bindBuilder() {
 
   document.getElementById("saveBuilder").onclick = async () => {
     if (!draft.title.trim()) { toast("Укажите название формы", "bad"); return; }
+    const empty = draft.fields.find(fl => LIST_TYPES.includes(fl.type) && !fieldOptions(fl).length);
+    if (empty) { toast(`Поле «${empty.label || "без названия"}»: добавьте хотя бы один вариант`, "bad"); return; }
+    const btn = document.getElementById("saveBuilder");
+    btn.disabled = true;
+    btn.textContent = "⏳ Сохранение...";
     try {
-      await dbCall({ op: "set", col: "form", id: "current", data: JSON.parse(JSON.stringify(draft)) });
+      // options у radio/checkbox/select уходят на сервер как массив строк (JSONB app_settings)
+      const data = JSON.parse(JSON.stringify(draft));
+      data.fields = data.fields.map(fl => LIST_TYPES.includes(fl.type)
+        ? { ...fl, options: fl.options.map(o => String(o).trim()).filter(Boolean) }
+        : { ...fl, options: [] });
+      const saved = await dbCall({ op: "set", col: "form", id: "current", data });
+      // Сервер возвращает актуальную форму — сразу обновляем S.form,
+      // чтобы варианты были видны и в конструкторе, и на вкладке «Выплаты»
+      if (saved && Array.isArray(saved.fields)) S.form = saved;
       draft = null;
       toast("Форма сохранена ✅", "ok");
-    } catch (ex) { toast(authErrorRu(ex), "bad"); }
+      renderView();
+    } catch (ex) {
+      btn.disabled = false;
+      btn.textContent = "Сохранить форму";
+      toast(authErrorRu(ex), "bad");
+    }
   };
-  document.getElementById("resetBuilder").onclick = () => { draft = JSON.parse(JSON.stringify(S.form)); rerender(); };
+  document.getElementById("resetBuilder").onclick = () => { draft = draftFrom(S.form || defaultForm()); rerender(); };
 
   document.querySelectorAll("[data-add]").forEach(b => b.onclick = () => {
     const t = b.dataset.add;
-    draft.fields.push({ id: uid(), type: t, label: "Новый вопрос", required: false, options: ["radio", "checkbox", "select"].includes(t) ? ["Вариант 1", "Вариант 2"] : [] });
+    draft.fields.push({ id: uid(), type: t, label: "Новый вопрос", required: false, options: LIST_TYPES.includes(t) ? ["Вариант 1", "Вариант 2"] : [] });
     rerender();
   });
 
@@ -1332,12 +1382,25 @@ function bindBuilder() {
     const act = el.dataset.act;
     if (act === "label") el.oninput = e => fl.label = e.target.value;
     if (act === "req") el.onchange = e => fl.required = e.target.checked;
-    if (act === "type") el.onchange = e => { fl.type = e.target.value; if (["radio", "checkbox", "select"].includes(fl.type) && !fl.options.length) fl.options = ["Вариант 1", "Вариант 2"]; rerender(); };
+    if (act === "type") el.onchange = e => {
+      fl.type = e.target.value;
+      if (LIST_TYPES.includes(fl.type) && !fieldOptions(fl).length) fl.options = ["Вариант 1", "Вариант 2"];
+      rerender();
+    };
     if (act === "up") el.onclick = () => { [draft.fields[i - 1], draft.fields[i]] = [draft.fields[i], draft.fields[i - 1]]; rerender(); };
     if (act === "down") el.onclick = () => { [draft.fields[i + 1], draft.fields[i]] = [draft.fields[i], draft.fields[i + 1]]; rerender(); };
     if (act === "del") el.onclick = () => { draft.fields.splice(i, 1); rerender(); };
-    if (act === "opt") el.oninput = e => fl.options[+el.dataset.oi] = e.target.value;
-    if (act === "optadd") el.onclick = () => { fl.options.push("Вариант " + (fl.options.length + 1)); rerender(); };
+    if (act === "opt") el.oninput = e => {
+      if (!Array.isArray(fl.options)) fl.options = [];
+      fl.options[+el.dataset.oi] = e.target.value;
+    };
+    if (act === "optadd") el.onclick = () => {
+      if (!Array.isArray(fl.options)) fl.options = [];
+      fl.options.push("Вариант " + (fl.options.length + 1));
+      rerender();
+      const inputs = document.querySelectorAll(`.fb-field[data-i="${i}"] [data-act="opt"]`);
+      inputs[inputs.length - 1]?.focus();
+    };
     if (act === "optdel") el.onclick = () => { fl.options.splice(+el.dataset.oi, 1); rerender(); };
   });
 }
@@ -1594,7 +1657,8 @@ function cadetNameField() {
 
 function cadetStats() {
   const ex = examField(), nf = cadetNameField();
-  if (!ex || !nf || !ex.options.length) return null;
+  const options = examOptions();
+  if (!ex || !nf || !options.length) return null;
   const rank = s => s === "approved" ? 2 : s === "pending" ? 1 : 0;
   const map = {};
   for (const r of S.reports) {
@@ -1604,13 +1668,13 @@ function cadetStats() {
     if (!map[name]) map[name] = {};
     if (!map[name][exam] || rank(r.status) > rank(map[name][exam])) map[name][exam] = r.status;
   }
-  return { map, options: ex.options };
+  return { map, options };
 }
 
 function viewCadets() {
   const st = cadetStats();
   if (!st) return `<div class="page-head"><h2 class="grad-text">🎓 Кадеты</h2></div>
-    <div class="glass empty">Список кадетов строится по полю «Экзамен» (тип «Один из списка») и полю с именем курсанта в конструкторе 🧩</div>`;
+    <div class="glass empty">Список кадетов строится по полю «Тип экзамена» (тип «Один из списка») и полю с именем курсанта в конструкторе 🧩</div>`;
   const rows = Object.entries(st.map)
     .sort((a, b) => a[0].localeCompare(b[0], "ru"))
     .map(([name, exams]) => {
@@ -2453,16 +2517,20 @@ function bindRbac() {
 function viewPayroll() {
   const manage = legacyCan("manage_balance");
   const setPays = legacyCan("set_payouts");
-  const ex = examField();
+  // Варианты берутся из поля «Тип экзамена» формы отчётов (radio/select/checkbox)
+  const exField = examField();
+  const options = examOptions();
 
   const payoutEditor = setPays ? `
   <div class="glass card" style="display:grid;gap:12px">
     <b>💰 Стоимость экзаменов</b>
-    <span class="hint">${ex ? "Сумма зачисляется инструктору на баланс автоматически при одобрении отчёта." : "В форме нет поля типа «Один из списка» — добавьте его в конструкторе, чтобы задать выплаты."}</span>
-    ${ex ? ex.options.map(o => `
-      <label class="field"><span>${esc(o)}</span>
-        <input type="number" data-pay="${esc(o)}" value="${S.payouts[o] ?? 0}" min="0" step="100"></label>`).join("") : ""}
-    ${ex ? `<button class="btn btn-primary shine" id="savePayouts">Сохранить выплаты</button>` : ""}
+    <span class="hint">${options.length
+      ? `Варианты взяты из поля «${esc(exField.label || "Тип экзамена")}» формы отчётов. Сумма зачисляется инструктору на баланс автоматически при одобрении отчёта.`
+      : "В форме отчётов нет поля со списком вариантов — добавьте поле «Тип экзамена» (Один из списка) и заполните варианты в конструкторе."}</span>
+    ${options.map(o => `
+      <label class="field"><span>${esc(o)} <em class="hint" style="font-style:normal">· сумма в $</em></span>
+        <input type="number" data-pay="${esc(o)}" value="${Number(S.payouts[o]) || 0}" min="0" step="100" placeholder="Сумма в $"></label>`).join("")}
+    ${options.length ? `<button class="btn btn-primary shine" id="savePayouts">Сохранить выплаты</button>` : ""}
   </div>` : "";
 
   const balancesBlock = manage ? `
@@ -2511,10 +2579,15 @@ function bindPayroll() {
   if (saveBtn) saveBtn.onclick = async () => {
     const values = {};
     document.querySelectorAll("[data-pay]").forEach(i => { values[i.dataset.pay] = Math.max(0, +i.value || 0); });
+    saveBtn.disabled = true;
+    saveBtn.textContent = "⏳ Сохранение...";
     try {
       await dbCall({ op: "set", col: "payouts", id: "current", data: { values }, merge: true });
+      S.payouts = { ...S.payouts, ...values };
       toast("Стоимость экзаменов обновлена ✅", "ok");
     } catch (ex) { toast(authErrorRu(ex), "bad"); }
+    saveBtn.disabled = false;
+    saveBtn.textContent = "Сохранить выплаты";
   };
   document.querySelectorAll("[data-deduct]").forEach(b => b.onclick = () => openDeduct(b.dataset.deduct));
 }
