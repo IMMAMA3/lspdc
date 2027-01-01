@@ -83,6 +83,7 @@ import {
   profileView,
   publicUser,
   reportView,
+  rosterUser,
   STATUS_RU,
 } from "./view";
 import type { ApplicationRow, ReportRow, UserRow } from "./types";
@@ -273,6 +274,21 @@ async function reportsForSession(se: Session, body: any): Promise<OpResult> {
   if (body?.limit) list = list.slice(0, Math.max(0, Number(body.limit) || list.length));
   return ok(list);
 }
+
+/**
+ * «Состав отдела» — открытый справочник сотрудников для ВСЕХ вошедших
+ * (от Student of PTD и выше). Ответ строго ограничен полями
+ * id / nickname / role / created_at: пароли, хэши, логины для входа
+ * и любые служебные поля не отдаются никогда.
+ * Редактирование состава остаётся только в «Управление → Состав и доступы».
+ */
+export const opRoster: OpFn = async (se) => {
+  const blocked = needProfile(se);
+  if (blocked) return blocked;
+  const rows = await selectUsers();
+  const users = rows.map(rosterUser).filter(Boolean);
+  return ok({ users, total: users.length });
+};
 
 /** Список коллекции (совместимость с прежним клиентом). */
 export const opList: OpFn = async (se, body) => {
@@ -1064,6 +1080,7 @@ export const OPS: Record<string, OpFn> = {
   delete: opDelete,
   sync: opSync,
   // состав PTD
+  roster: opRoster,
   staffCreate: opStaffCreate,
   staffUpdate: opStaffUpdate,
   assignPosition: opAssignPosition,

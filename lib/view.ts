@@ -13,6 +13,7 @@ import {
   normalizeMatrix,
   permSet,
   positionOf,
+  POSITIONS,
   titleOf,
   type Matrix,
 } from "./rbac";
@@ -51,6 +52,23 @@ export function publicUser(row: Partial<UserRow> | null | undefined): any {
     positionUpdatedAt: 0,
     positionUpdatedBy: "",
     createdAt: msOf(row.created_at),
+  };
+}
+
+/**
+ * Сотрудник для публичного раздела «Состав отдела».
+ * СТРОГО только id, nickname, role и created_at: ни логина, ни пароля,
+ * ни хэшей, ни legacy-прав, ни прочих служебных полей наружу не уходит.
+ * Функция — единственный источник данных для серии `roster`.
+ */
+export function rosterUser(row: Partial<UserRow> | null | undefined): any {
+  if (!row) return null;
+  const position = positionOf(row);
+  return {
+    id: String(row.id || ""),
+    nickname: String(row.nickname || ""),
+    role: POSITIONS[position] ? position : "",
+    created_at: row.created_at || "",
   };
 }
 
