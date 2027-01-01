@@ -116,21 +116,84 @@ html{scroll-padding-top:120px}
   background:var(--glass-2);border:1px solid var(--stroke);color:#c7d6ff;white-space:nowrap}
 .demo-row span{color:var(--muted)}
 
-/* ---------- Шапка / навигация ---------- */
+/* ---------- Шапка LSPD OS: фиксированные 64px, строго один ряд ---------- */
 .topbar{
   position:sticky;top:14px;z-index:50;margin:14px auto 0;
   width:min(1440px,calc(100% - 28px));
-  display:flex;align-items:center;justify-content:space-between;gap:16px;padding:10px 14px;
+  height:64px;min-height:64px;max-height:64px;
+  display:flex;align-items:center;justify-content:space-between;gap:14px;
+  padding:0 14px;flex-wrap:nowrap;overflow:visible;
+  /* .glass{contain:paint} обрезал бы выпадающие меню — оставляем только layout */
+  contain:layout style;
 }
-/* Меню центрировано между логотипом и профилем (gap 16px + padding 8px = 24px до краёв).
-   Вкладки не сжимаются и не уезжают за горизонтальный скролл: раньше при большом числе
-   пунктов (у разработчика их 12) крайние прятались за полосой прокрутки, которую не видно, —
-   теперь они переносятся на следующую строку, и доступны все разделы.
-   На узких экранах (≤991px) шапка уходит на бургер-меню — см. блок ниже. */
-.tabs{
-  display:flex;gap:4px;flex:1;min-width:0;padding:0 8px;
-  flex-wrap:wrap;align-content:center;justify-content:center;
+
+/* Навигация: 5 групп в одну строку, по центру между логотипом и профилем */
+.nav-main{
+  display:flex;align-items:center;justify-content:center;gap:2px;
+  flex:1;min-width:0;height:100%;flex-wrap:nowrap;
 }
+.nav-btn{
+  display:inline-flex;align-items:center;gap:7px;height:38px;padding:0 11px;
+  border-radius:10px;border:1px solid transparent;background:transparent;
+  color:var(--muted);font:700 12.5px/1 "Segoe UI",sans-serif;letter-spacing:.1px;
+  cursor:pointer;white-space:nowrap;flex:0 0 auto;
+  transition:color .16s var(--ease), background .16s var(--ease), border-color .16s var(--ease), box-shadow .2s var(--ease);
+}
+.nav-btn:hover{color:var(--ink);background:var(--glass-2)}
+.nav-btn:focus-visible{outline:2px solid rgba(77,163,255,.65);outline-offset:2px}
+.nav-btn.active{
+  color:#fff;border-color:var(--stroke-2);
+  background:linear-gradient(120deg,rgba(59,130,246,.24),rgba(139,92,246,.24));
+  box-shadow:0 0 0 1px rgba(139,92,246,.16), 0 8px 22px rgba(99,102,241,.2);
+}
+.nav-ico{width:16px;height:16px;flex:0 0 auto;opacity:.92}
+.nav-chev{width:14px;height:14px;flex:0 0 auto;opacity:.55;transition:transform .2s var(--ease)}
+.nav-item{position:relative;display:flex;align-items:center;height:100%}
+.nav-item.open .nav-chev{transform:rotate(180deg)}
+.nav-item.open > .nav-btn{color:var(--ink);background:var(--glass-2)}
+
+/* Выпадающее меню группы */
+.nav-menu{
+  position:absolute;top:calc(100% - 4px);left:50%;z-index:80;
+  min-width:222px;padding:6px;display:grid;gap:2px;
+  border-radius:14px;border:1px solid var(--stroke-2);
+  background:linear-gradient(165deg,rgba(20,28,50,.98),rgba(13,19,34,.98));
+  box-shadow:0 22px 48px rgba(2,6,23,.6), 0 0 0 1px rgba(77,163,255,.06);
+  opacity:0;visibility:hidden;pointer-events:none;
+  transform:translateX(-50%) translateY(-6px);
+  /* visibility НЕ анимируем: переключение мгновенное и не зависит от кадров */
+  transition:opacity .16s var(--ease), transform .16s var(--ease);
+}
+.nav-item.open > .nav-menu{opacity:1;visibility:visible;pointer-events:auto;transform:translateX(-50%) translateY(0)}
+.nav-menu-item{
+  display:flex;align-items:center;gap:9px;width:100%;height:36px;padding:0 10px;
+  border:1px solid transparent;border-radius:9px;background:transparent;
+  color:var(--ink);font:600 12.5px/1 "Segoe UI",sans-serif;text-align:left;
+  cursor:pointer;white-space:nowrap;
+  transition:background .14s ease, border-color .14s ease, color .14s ease;
+}
+.nav-menu-item:hover{background:rgba(77,163,255,.12);border-color:rgba(77,163,255,.22)}
+.nav-menu-item:focus-visible{outline:2px solid rgba(77,163,255,.65);outline-offset:-2px}
+.nav-menu-item.active{
+  color:#fff;background:linear-gradient(120deg,rgba(59,130,246,.22),rgba(139,92,246,.22));
+  border-color:rgba(139,92,246,.35);
+}
+.nav-menu-ico{width:16px;height:16px;flex:0 0 auto;opacity:.8}
+
+/* Профиль справа: «Ник · Должность» в одну строку */
+.user-chip{display:flex;align-items:center;gap:10px;flex:0 0 auto;white-space:nowrap}
+.user-meta{display:flex;align-items:center;gap:6px;line-height:1.2;text-align:right}
+.user-meta b{font-size:13px;font-weight:800}
+.user-meta span{font-size:11.5px;color:var(--muted)}
+.user-sep{opacity:.5}
+.avatar{
+  width:36px;height:36px;border-radius:11px;display:grid;place-items:center;font-weight:800;
+  background:linear-gradient(135deg,#06b6d4,#8b5cf6);box-shadow:inset 0 0 0 1px rgba(255,255,255,.3);
+}
+/* Отступ сверху учитывает высоту липкой шапки — заголовки разделов всегда полностью видны */
+.content{width:min(1440px,calc(100% - 28px));margin:26px auto 60px;display:grid;gap:18px;padding-top:10px}
+/* Внутренние фильтры страниц (вкладки внутри разделов, НЕ шапка) */
+.tabs{display:flex;gap:6px;flex-wrap:wrap;align-items:center;min-width:0}
 .tab{
   position:relative;padding:8px 11px;border-radius:12px;border:1px solid transparent;cursor:pointer;
   color:var(--muted);background:transparent;font-weight:600;font-size:12.5px;
@@ -149,16 +212,6 @@ html{scroll-padding-top:120px}
   box-shadow:0 0 0 1px rgba(139,92,246,.18), 0 10px 24px rgba(99,102,241,.22);
 }
 .tab.active::after{left:12px;right:12px;opacity:1}
-.user-chip{display:flex;align-items:center;gap:10px;flex:0 0 auto;white-space:nowrap}
-.user-meta{display:grid;line-height:1.25;text-align:right}
-.user-meta b{font-size:13.5px}
-.user-meta span{font-size:11px;color:var(--muted)}
-.avatar{
-  width:38px;height:38px;border-radius:12px;display:grid;place-items:center;font-weight:800;
-  background:linear-gradient(135deg,#06b6d4,#8b5cf6);box-shadow:inset 0 0 0 1px rgba(255,255,255,.3);
-}
-/* Отступ сверху учитывает высоту липкой шапки — заголовки разделов всегда полностью видны */
-.content{width:min(1440px,calc(100% - 28px));margin:26px auto 60px;display:grid;gap:18px;padding-top:10px}
 
 /* ---------- Кнопки ---------- */
 .btn{
@@ -246,13 +299,26 @@ td .sub{display:block;font-size:11.5px;color:var(--muted)}
 .qa-item .q{font-size:12px;color:var(--muted);font-weight:600;letter-spacing:.4px}
 .qa-item .a{margin-top:3px;white-space:pre-wrap}
 
+/* ---------- Секции форм (I–IV) и просмотр заявки ---------- */
+.form-section{
+  grid-column:1/-1;display:flex;align-items:center;gap:10px;
+  margin:6px 0 -2px;padding:9px 13px;border-radius:12px;
+  border:1px solid var(--stroke);border-left:3px solid var(--blue-neon);
+  background:linear-gradient(120deg,rgba(59,130,246,.13),rgba(139,92,246,.1))
+}
+.form-section:first-child{margin-top:0}
+.form-section-title{font-size:11.5px;font-weight:800;letter-spacing:.9px;text-transform:uppercase;color:#c7d6ff}
+.qa-section{margin:8px 0 0;font-size:11px;font-weight:800;letter-spacing:.9px;
+  text-transform:uppercase;color:#9fb3d9}
+.qa-section:first-child{margin-top:0}
+
 /* ---------- Конструктор форм ---------- */
 .form-meta{display:grid;grid-template-columns:1fr;gap:14px}
 .fb-field{padding:16px;display:grid;gap:12px;border-left:3px solid transparent;transition:.25s}
 .fb-field:hover{border-left-color:var(--violet)}
 .fb-field.drag-over{border-left-color:var(--cyan)}
-.fb-head{display:grid;grid-template-columns:1fr 190px auto auto;gap:8px;align-items:center}
-.fb-head select{width:190px;flex:none}
+.fb-head{display:grid;grid-template-columns:1fr 168px 186px auto auto;gap:8px;align-items:center}
+.fb-head select{width:100%;flex:none}
 .fb-head .check-row{height:42px;padding:0 14px;white-space:nowrap}
 .fb-head .fb-row .btn{width:42px;padding:0;justify-content:center}
 .fb-row{display:flex;gap:8px;align-items:center;flex-wrap:nowrap}
@@ -336,45 +402,48 @@ td .sub{display:block;font-size:11.5px;color:var(--muted)}
   background-size:200% 100%;animation:skel 1.4s ease infinite}
 @keyframes skel{from{background-position:200% 0}to{background-position:-200% 0}}
 
-/* ---------- Адаптив ---------- */
-@media(max-width:1600px){
-  /* Компактные вкладки: при большом числе пунктов (разработчик видит 12)
-     они укладываются в одну–две строки без потери читаемости */
-  #navTabs{gap:3px;padding:0 4px}
-  #navTabs .tab{padding:7px 9px;font-size:12px}
-}
+/* ---------- Адаптив шапки ---------- */
 @media(max-width:1280px){
-  /* На средних ширинах прячем текст профиля (остаётся аватар + кнопка выхода),
-     чтобы вкладкам оставалось больше места в шапке */
+  /* На средних ширинах прячем текст профиля (остаются аватар и выход) —
+     пяти группам навигации становится достаточно места */
   .user-meta{display:none}
 }
-@media(max-width:1100px){
-  #navTabs .tab{padding:6px 8px;font-size:11.5px}
+@media(max-width:1080px){
+  /* Ещё компактнее: короче подписи групп, чтобы шапка не переносилась */
+  .nav-btn{padding:0 9px;font-size:12px;gap:6px}
+  .nav-main{gap:0}
 }
 /* ---------- Мобильная навигация (бургер + выдвижная панель) ---------- */
 #btnBurger{display:none}
 .drawer-overlay{display:none}
 .drawer{display:none}
-.m-tile{
-  display:flex;align-items:center;gap:10px;padding:14px 12px;min-height:52px;
-  border-radius:14px;border:1px solid var(--stroke-2);cursor:pointer;
-  background:rgba(10,15,35,.5);color:var(--muted);font-weight:700;font-size:14px;
-  transition:.2s;white-space:nowrap
+.m-group{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.m-group-title{
+  grid-column:1/-1;display:flex;align-items:center;gap:8px;
+  font-size:10.5px;font-weight:800;letter-spacing:.9px;text-transform:uppercase;
+  color:var(--muted);padding:2px 4px 0
 }
+.m-tile{
+  display:flex;align-items:center;gap:9px;padding:12px 12px;min-height:48px;
+  border-radius:13px;border:1px solid var(--stroke-2);cursor:pointer;
+  background:rgba(10,15,35,.5);color:var(--muted);font-weight:700;font-size:13px;
+  transition:color .16s var(--ease), background .16s var(--ease), border-color .16s var(--ease);white-space:nowrap
+}
+.m-tile:hover{color:var(--ink);background:var(--glass-2)}
 .m-tile.active{
   color:#fff;background:linear-gradient(120deg,rgba(59,130,246,.4),rgba(139,92,246,.4));
   border-color:rgba(139,92,246,.6);box-shadow:0 6px 20px rgba(99,102,241,.3)
 }
 
-/* Шапка на планшетах и телефонах (≤991px): места для 12 вкладок нет, поэтому
-   навигация уходит в бургер-меню, а шапка остаётся одной аккуратной строкой */
-@media(max-width:991px){
+/* Шапка на планшетах и телефонах (≤1024px): навигация уходит в бургер-меню,
+   шапка остаётся одной строкой фиксированной высоты 64px */
+@media(max-width:1024px){
   #navTabs{display:none}
   #btnBurger{display:inline-flex}
   .user-meta{display:none}
   .topbar{gap:10px}
 
-  /* Выдвижное меню под шапкой */
+  /* Выдвижная панель под шапкой */
   .drawer-overlay{
     display:block;position:fixed;inset:0;z-index:90;
     background:rgba(4,7,18,.62);
@@ -382,11 +451,15 @@ td .sub{display:block;font-size:11.5px;color:var(--muted)}
   }
   .drawer-overlay.show{opacity:1;pointer-events:auto}
   .drawer{
-    display:none;position:fixed;left:12px;right:12px;top:84px;z-index:95;
-    grid-template-columns:1fr 1fr;gap:10px;padding:14px;border-radius:20px;
+    display:none;position:fixed;left:12px;right:12px;top:88px;z-index:95;
+    grid-template-columns:1fr;gap:16px;padding:16px;border-radius:20px;
     max-height:calc(100vh - 110px);overflow:auto
   }
-  .drawer.open{display:grid;animation:popIn .25s ease}
+  .drawer.open{display:grid;animation:popIn .22s ease}
+}
+@media(max-width:430px){
+  .m-group{grid-template-columns:1fr}
+  .drawer{left:8px;right:8px;padding:12px;gap:12px}
 }
 
 @media(max-width:767px){
@@ -524,5 +597,6 @@ table.matrix th .sub{display:block;font-size:10.5px;color:var(--muted);text-tran
   border:1px dashed rgba(251,191,36,.5);background:rgba(251,191,36,.09);color:#fde68a}
 .land-closed b{font-size:16px;color:#fbbf24}
 .land-closed span{font-size:13.5px;color:var(--muted)}
+
 
 

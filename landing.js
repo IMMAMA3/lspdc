@@ -10,6 +10,7 @@
    Проверка статуса ищет заявку сразу по обоим направлениям. */
 
 import { firebaseConfig } from "./firebase-config.js";
+import { buildContractBB, copyToClipboard } from "./bbcode.js";
 
 const vercelBase = String(firebaseConfig?.vercelApiBase || "").trim().replace(/\/+$/, "");
 const onVercel = typeof location !== "undefined" && location.origin === vercelBase;
@@ -108,21 +109,51 @@ function initSparkles() {
 const NICK_RE = /^[A-Za-zА-Яа-яЁё]{2,20}_[A-Za-zА-Яа-яЁё]{2,20}$/;
 const SCREEN_HOSTS = ["imgur.com", "yapx.ru", "ibb.co", "prnt.sc", "prntscr.com"];
 
+const SECTION_TITLES = {
+  1: "I. Контактная информация",
+  2: "II. Персональная информация",
+  3: "III. ООС Информация",
+  4: "IV. Соглашение и подпись",
+};
+
 function fieldHtml(f) {
   const req = f.required ? " *" : "";
   const need = f.required ? "required" : "";
   const ph = esc(f.placeholder || "");
   const head = `<span>${esc(f.label)}${req}</span>`;
+  const sys = f.system ? ` data-sys="${esc(f.system)}"` : "";
   if (f.type === "number")
-    return `<label class="field">${head}<input type="number" inputmode="numeric" data-fid="${esc(f.id)}" placeholder="${ph}" ${need}></label>`;
+    return `<label class="field">${head}<input type="number" inputmode="numeric" data-fid="${esc(f.id)}"${sys} placeholder="${ph}" ${need}></label>`;
   if (f.type === "select")
-    return `<label class="field">${head}<select data-fid="${esc(f.id)}" ${need}>
+    return `<label class="field">${head}<select data-fid="${esc(f.id)}"${sys} ${need}>
         <option value="">— выберите —</option>
         ${(f.options || []).map(o => `<option value="${esc(o)}">${esc(o)}</option>`).join("")}
       </select></label>`;
   if (f.type === "screenshot")
-    return `<label class="field">${head}<input type="url" data-fid="${esc(f.id)}" placeholder="${ph || "https://imgur.com/…"}" ${need}></label>`;
-  return `<label class="field">${head}<input type="text" data-fid="${esc(f.id)}" placeholder="${ph}" maxlength="1000" ${need}></label>`;
+    return `<label class="field">${head}<input type="url" data-fid="${esc(f.id)}"${sys} placeholder="${ph || "https://imgur.com/…"}" ${need}></label>`;
+  return `<label class="field">${head}<input type="text" data-fid="${esc(f.id)}"${sys} placeholder="${ph}" maxlength="1000" ${need}></label>`;
+}
+
+/* Поля формы с заголовками секций (I–IV у контракта) */
+function fieldsHtml(fields) {
+  const out = [];
+  let current = null;
+  for (const f of fields || []) {
+    const sec = Number(f.section) || 0;
+    if (sec && sec !== current) {
+      current = sec;
+      out.push(`<div class="form-section"><span class="form-section-title">${esc(SECTION_TITLES[sec] || `Секция ${sec}`)}</span></div>`);
+    }
+    out.push(fieldHtml(f));
+  }
+  return out.join("");
+}
+
+/* Сегодняшняя дата в формате дд.мм.гг */
+function todayShort() {
+  const d = new Date();
+  const p = n => String(n).padStart(2, "0");
+  return `${p(d.getDate())}.${p(d.getMonth() + 1)}.${String(d.getFullYear()).slice(-2)}`;
 }
 
 /* Клиентская валидация (сервер повторно проверяет по актуальной форме) */
@@ -201,9 +232,17 @@ function setupCard(root) {
       ui.openBtn?.classList.add("hidden");
       return;
     }
-    if (ui.fields) ui.fields.innerHTML = (form.fields || []).map(fieldHtml).join("");
+    if (ui.fields) ui.fields.innerHTML = fieldsHtml(form.fields);
     ui.openBtn?.classList.toggle("hidden", state.wanted);
     ui.form?.classList.toggle("hidden", !state.wanted);
+    if (state.wanted) autofillDate();
+  }
+
+  /* Дата заполнения — автоподстановка текущей даты */
+  function autofillDate() {
+    root.querySelectorAll('[data-sys="date"]').forEach(el => {
+      if (!el.value) el.value = todayShort();
+    });
   }
 
   async function openForm() {
@@ -309,6 +348,7 @@ function setupCard(root) {
     ui.form?.reset();
     hideErr();
     state.captcha = null;
+    autofillDate();
     await loadCaptcha();
   };
   if (ui.form) ui.form.onsubmit = submit;
@@ -363,7 +403,8 @@ const ST_CLASS = { pending: "pending", approved: "approved", rejected: "rejected
 const KIND_CLASS = { academy: "kind-academy", contract: "kind-contract" };
 const KIND_ICON = { academy: "🎓", contract: "📄" };
 
-function appStatusHtml(a) {
+function appStatusHtml(a, idx) {
+  const canBB = a.kind === "contract" && a.answers && Object.keys(a.answers).length;
   return `
     <div class="status-app">
       <div class="status-row">
@@ -376,6 +417,9 @@ function appStatusHtml(a) {
       </span>
       ${a.comment ? `<div class="comment"><b>Комментарий проверяющего:</b><br>${esc(a.comment)}</div>` : ""}
       ${a.status === "pending" ? `<span class="hint">Заявка ещё рассматривается. Проверьте статус позже — решение появится здесь.</span>` : ""}
+      ${canBB ? `<div class="fb-toolbar" style="margin-top:4px">
+        <button class="btn btn-sm" type="button" data-bb="${idx}">📋 Скопировать BB-код для форума</button>
+      </div>` : ""}
     </div>`;
 }
 
@@ -394,7 +438,14 @@ function initStatusCheck() {
       const st = await dbCall({ op: "academyStatus", nick }, { timeout: 9000, retries: 0 });
       const apps = Array.isArray(st?.apps) && st.apps.length ? st.apps : [st];
       box.classList.remove("hidden");
-      box.innerHTML = apps.map(appStatusHtml).join("");
+      box.innerHTML = apps.map((a, i) => appStatusHtml(a, i)).join("");
+      // Кнопка «Скопировать BB-код» для заявки на контрактную службу
+      box.querySelectorAll("[data-bb]").forEach(btn => btn.onclick = async () => {
+        const app = apps[Number(btn.dataset.bb)];
+        if (!app) return;
+        const ok = await copyToClipboard(buildContractBB(app));
+        toast(ok ? "BB-код скопирован — вставьте его на форум" : "Не удалось скопировать. Разрешите доступ к буферу.", ok ? "ok" : "bad");
+      });
     } catch (ex) {
       box.classList.remove("hidden");
       box.innerHTML = `<span class="form-error">${esc(ex?.message || "Заявка не найдена.")}</span>`;

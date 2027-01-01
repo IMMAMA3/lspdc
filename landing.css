@@ -16,6 +16,19 @@ body.landing{min-height:100vh}
 .land-stat b{font-size:19px}
 .land-stat span{font-size:12px;color:var(--muted)}
 
+/* Hero: только две симметричные карточки статусов приёма (1 колонка на мобиле, 2 на десктопе) */
+.land-stats-status{grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:6px 0 2px}
+@media(max-width:559px){ .land-stats-status{grid-template-columns:1fr} }
+.land-stat-status{
+  display:flex;align-items:center;justify-content:space-between;gap:12px;
+  padding:16px 18px;border-color:rgba(255,255,255,.12);
+  background:linear-gradient(135deg,rgba(59,130,246,.09),rgba(139,92,246,.07));
+  transition:border-color .2s var(--ease), box-shadow .2s var(--ease), transform .2s var(--ease)
+}
+.land-stat-status:hover{border-color:rgba(77,163,255,.32);box-shadow:0 10px 28px rgba(2,6,23,.45);transform:translate3d(0,-1px,0)}
+.land-stat-label{font-size:12.5px;font-weight:700;letter-spacing:.4px;text-transform:uppercase;color:var(--muted)}
+.land-stat-value{font-size:17px;font-weight:800;white-space:nowrap}
+
 /* ---------- Информационные блоки ---------- */
 .land-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:14px}
 .land-card h2{font-size:21px;margin-bottom:12px}

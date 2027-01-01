@@ -6,6 +6,7 @@
    Vercel (api/db.js — Firestore REST + проверка прав, api/logs.js — логи). */
 
 import { firebaseConfig } from "./firebase-config.js";
+import { buildContractBB, copyToClipboard } from "./bbcode.js";
 
 const SESSION_KEY = "lspd_session_v2";
 
@@ -617,65 +618,205 @@ window.addEventListener("popstate", () => {
   renderView();
 });
 
-/* ---------- Навигация (вкладки скрываются по матрице прав) ---------- */
-function navTabs() {
-  const tabs = [{ id: "dash", label: "📊 Обзор" }];
-  if (can("can_view_own_reports") || can("can_view_all_reports"))
-    tabs.push({ id: "reports", label: "🗂 Отчёты" });
-  if (can("can_submit_reports"))
-    tabs.push({ id: "fill", label: "📝 Отправить" });
-  if (legacyCan("manage_balance") || legacyCan("set_payouts"))
-    tabs.push({ id: "payroll", label: "💰 Выплаты" });
-  tabs.push({ id: "staff", label: "🛡 Состав PTD" });
-  if (can("can_view_logs"))
-    tabs.push({ id: "logs", label: "📜 Логи LSPD" });
-  if (can("can_view_academy_apps"))
-    tabs.push({ id: "academy", label: "📥 Заявки" });
-  if (can("can_view_all_reports"))
-    tabs.push({ id: "cadets", label: "🧑‍🎓 Кадеты" });
-  if (can("can_edit_academy_form"))
-    tabs.push({ id: "academy_form", label: "🧾 Формы заявок" });
-  if (legacyCan("build_forms"))
-    tabs.push({ id: "builder", label: "🧩 Конструктор" });
-  if (isDev() || legacyCan("create_instructors") || can("can_manage_staff"))
-    tabs.push({ id: "users", label: "👥 Состав и доступы" });
-  if (isDev())
-    tabs.push({ id: "rbac", label: "🔐 Права должностей" });
-  return tabs;
+/* ============================================================
+   Навигация LSPD OS — 5 компактных групп строго в одну строку:
+   1 одиночная кнопка («Обзор») + 4 выпадающих меню.
+   Иконки — инлайновые SVG в стиле lucide (16px, stroke 1.75, currentColor):
+   без внешних зависимостей и без React-сборки.
+   ============================================================ */
+const NAV_ICONS = {
+  dashboard: '<rect width="7" height="9" x="3" y="3" rx="1"/><rect width="7" height="5" x="14" y="3" rx="1"/><rect width="7" height="9" x="14" y="12" rx="1"/><rect width="7" height="5" x="3" y="16" rx="1"/>',
+  reports: '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M16 13H8"/><path d="M16 17H8"/><path d="M10 9H8"/>',
+  send: '<path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.4 2.6a1 1 0 0 1 3 3l-9 9a2 2 0 0 1-.9.5l-2.9.9a.5.5 0 0 1-.6-.6l.9-2.9a2 2 0 0 1 .5-.9z"/>',
+  wallet: '<path d="M19 7V4a1 1 0 0 0-1-1H5a2 2 0 0 0 0 4h15a1 1 0 0 1 1 1v4h-3a2 2 0 0 0 0 4h3a1 1 0 0 0 1-1v-2"/><path d="M3 5v14a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1v-4"/>',
+  academy: '<path d="M21.4 10.9a1 1 0 0 0 0-1.8L12.8 5.2a2 2 0 0 0-1.6 0L2.6 9.1a1 1 0 0 0 0 1.8l8.6 3.9a2 2 0 0 0 1.6 0z"/><path d="M22 10v6"/><path d="M6 12.5V16a6 3 0 0 0 12 0v-3.5"/>',
+  cadets: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="m16 11 2 2 4-4"/>',
+  forms: '<rect width="8" height="4" x="8" y="2" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><path d="M12 11h4"/><path d="M12 16h4"/><path d="M8 11h.01"/><path d="M8 16h.01"/>',
+  builder: '<rect width="7" height="7" x="14" y="3" rx="1"/><path d="M10 21V8a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1v12a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-5a1 1 0 0 0-1-1H3"/>',
+  staff: '<path d="M20 13c0 5-3.5 7.5-7.7 9a1 1 0 0 1-.6 0C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.2-2.7a1.2 1.2 0 0 1 1.6 0C14.5 3.8 17 5 19 5a1 1 0 0 1 1 1z"/>',
+  logs: '<path d="M15 12h-5"/><path d="M15 8h-5"/><path d="M19 17V5a2 2 0 0 0-2-2H4"/><path d="M8 21h12a2 2 0 0 0 2-2v-1a1 1 0 0 0-1-1H11a1 1 0 0 0-1 1v1a2 2 0 1 1-4 0V5a2 2 0 1 0-4 0v2a1 1 0 0 0 1 1h3"/>',
+  users: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.9"/><path d="M16 3.1a4 4 0 0 1 0 7.8"/>',
+  rbac: '<path d="M2.6 17.4A2 2 0 0 0 2 18.8V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.2a2 2 0 0 0 1.4-.6l.8-.8a6.5 6.5 0 1 0-4-4z"/><circle cx="16.5" cy="7.5" r=".5" fill="currentColor"/>',
+  chevron: '<path d="m6 9 6 6 6-6"/>',
+};
+
+const navIcon = (name, cls = "nav-ico") =>
+  `<svg class="${cls}" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${NAV_ICONS[name] || ""}</svg>`;
+
+/* 5 смысловых групп. Пункты и сами группы фильтруются правами:
+   если в группе не осталось доступных разделов — она не показывается. */
+function navGroups() {
+  const groups = [
+    {
+      id: "g-dash", label: "Обзор", icon: "dashboard",
+      items: [{ id: "dash", label: "Обзор", icon: "dashboard" }],
+    },
+    {
+      id: "g-reports", label: "Отчёты и выплаты", icon: "reports",
+      items: [
+        can("can_view_own_reports") || can("can_view_all_reports") ? { id: "reports", label: "Отчёты", icon: "reports" } : null,
+        can("can_submit_reports") ? { id: "fill", label: "Отправить отчёт", icon: "send" } : null,
+        legacyCan("manage_balance") || legacyCan("set_payouts") ? { id: "payroll", label: "Выплаты", icon: "wallet" } : null,
+      ],
+    },
+    {
+      id: "g-academy", label: "Академия и заявки", icon: "academy",
+      items: [
+        can("can_view_academy_apps") ? { id: "academy", label: "Заявки", icon: "academy" } : null,
+        can("can_view_all_reports") ? { id: "cadets", label: "Кадеты", icon: "cadets" } : null,
+        can("can_edit_academy_form") ? { id: "academy_form", label: "Формы заявок", icon: "forms" } : null,
+        legacyCan("build_forms") ? { id: "builder", label: "Конструктор", icon: "builder" } : null,
+      ],
+    },
+    {
+      id: "g-dept", label: "Отдел и логи", icon: "staff",
+      items: [
+        { id: "staff", label: "Состав PTD", icon: "staff" },
+        can("can_view_logs") ? { id: "logs", label: "Логи LSPD", icon: "logs" } : null,
+      ],
+    },
+    {
+      id: "g-admin", label: "Управление", icon: "users",
+      items: [
+        isDev() || legacyCan("create_instructors") || can("can_manage_staff")
+          ? { id: "users", label: "Состав и доступы", icon: "users" } : null,
+        isDev() ? { id: "rbac", label: "Права должностей", icon: "rbac" } : null,
+      ],
+    },
+  ];
+  return groups
+    .map(g => ({ ...g, items: (g.items || []).filter(Boolean) }))
+    .filter(g => g.items.length);
+}
+
+/* Плоский список доступных разделов (для мобильного меню и проверки deep-link) */
+const navTabs = () => navGroups().flatMap(g =>
+  g.items.map(i => ({ ...i, group: g.label, groupIcon: g.icon })));
+
+let navBound = false;
+const hoverCapable = () =>
+  typeof window !== "undefined" && window.matchMedia("(hover:hover) and (min-width:1025px)").matches;
+
+function closeNavMenus() {
+  document.querySelectorAll("#navTabs .nav-item.open").forEach(item => {
+    item.classList.remove("open");
+    item.querySelector(".nav-toggle")?.setAttribute("aria-expanded", "false");
+  });
+}
+function openNavMenu(item) {
+  if (!item) return;
+  item.classList.add("open");
+  item.querySelector(".nav-toggle")?.setAttribute("aria-expanded", "true");
+}
+
+function bindNavOnce() {
+  if (navBound) return;
+  navBound = true;
+  const nav = document.getElementById("navTabs");
+  if (!nav) return;
+  // клик вне меню / Escape — закрыть
+  document.addEventListener("click", e => { if (!e.target.closest("#navTabs .nav-item")) closeNavMenus(); });
+  document.addEventListener("keydown", e => { if (e.key === "Escape") { closeNavMenus(); closeMobileNav(); } });
+  // наведение — только на устройствах с мышью и на десктопной ширине
+  nav.addEventListener("mouseover", e => {
+    if (!hoverCapable()) return;
+    const item = e.target.closest(".nav-item");
+    if (!item || item.classList.contains("open")) return;
+    closeNavMenus();
+    openNavMenu(item);
+  });
+  nav.addEventListener("mouseleave", () => { if (hoverCapable()) closeNavMenus(); });
+  // ArrowDown с кнопки — сразу в первый пункт меню (доступность с клавиатуры)
+  nav.addEventListener("keydown", e => {
+    if (e.key !== "ArrowDown") return;
+    const item = e.target.closest(".nav-item");
+    if (!item) return;
+    e.preventDefault();
+    openNavMenu(item);
+    item.querySelector(".nav-menu-item")?.focus();
+  });
 }
 
 function renderNav() {
-  const tabs = navTabs();
+  const groups = navGroups();
   const nav = document.getElementById("navTabs");
-  nav.innerHTML = tabs.map(t => `<button class="tab ${t.id === S.view ? "active" : ""}" data-view="${t.id}">${t.label}</button>`).join("");
-  const onTab = b => go(b.dataset.view);
-  nav.querySelectorAll(".tab").forEach(b => b.onclick = () => onTab(b));
+  if (!nav) return;
+  const activeGroup = groups.find(g => g.items.some(i => i.id === S.view));
 
-  // Мобильное меню (плитки в выдвижной панели) — рендерим тот же список вкладок
+  nav.innerHTML = groups.map(g => {
+    const active = activeGroup?.id === g.id;
+    // если в группе доступен один раздел — обычная кнопка, без «пустого» дропдауна
+    if (g.items.length === 1) {
+      const item = g.items[0];
+      return `<button class="nav-btn ${active ? "active" : ""}" data-view="${item.id}" title="${esc(g.label)}">
+        ${navIcon(item.icon)}<span class="nav-label">${esc(g.label)}</span></button>`;
+    }
+    return `<div class="nav-item" data-group="${g.id}">
+      <button class="nav-btn nav-toggle ${active ? "active" : ""}" data-toggle="${g.id}"
+              aria-haspopup="true" aria-expanded="false" title="${esc(g.label)}">
+        ${navIcon(g.icon)}<span class="nav-label">${esc(g.label)}</span>${navIcon("chevron", "nav-chev")}
+      </button>
+      <div class="nav-menu" role="menu" aria-label="${esc(g.label)}">
+        ${g.items.map(i => `<button class="nav-menu-item ${i.id === S.view ? "active" : ""}" role="menuitem"
+            data-view="${i.id}" ${i.id === S.view ? 'aria-current="page"' : ""}>
+          ${navIcon(i.icon, "nav-menu-ico")}<span>${esc(i.label)}</span></button>`).join("")}
+      </div>
+    </div>`;
+  }).join("");
+
+  nav.querySelectorAll("[data-view]").forEach(b => b.onclick = () => { closeNavMenus(); go(b.dataset.view); });
+  nav.querySelectorAll("[data-toggle]").forEach(b => b.onclick = e => {
+    e.preventDefault();
+    e.stopPropagation();
+    const item = b.closest(".nav-item");
+    const wasOpen = item.classList.contains("open");
+    closeNavMenus();
+    if (!wasOpen) openNavMenu(item);
+  });
+  bindNavOnce();
+
+  /* Мобильное меню: группы с заголовками и плитками-иконками */
   const mnav = document.getElementById("mobileNav");
   if (mnav) {
-    mnav.innerHTML = tabs.map(t =>
-      `<button class="m-tile ${t.id === S.view ? "active" : ""}" data-view="${t.id}">${t.label}</button>`).join("");
-    mnav.querySelectorAll(".m-tile").forEach(b => b.onclick = () => { closeMobileNav(); onTab(b); });
+    mnav.innerHTML = groups.map(g => `
+      <div class="m-group">
+        <span class="m-group-title">${navIcon(g.icon, "nav-menu-ico")}${esc(g.label)}</span>
+        ${g.items.map(i => `<button class="m-tile ${i.id === S.view ? "active" : ""}" data-view="${i.id}">
+          ${navIcon(i.icon, "nav-menu-ico")}<span>${esc(i.label)}</span></button>`).join("")}
+      </div>`).join("");
+    mnav.querySelectorAll(".m-tile").forEach(b => b.onclick = () => { closeMobileNav(); closeNavMenus(); go(b.dataset.view); });
   }
 }
 
 /* ---------- Мобильная навигация (бургер / выдвижная панель) ---------- */
+const BURGER_SVG = {
+  menu: '<line x1="4" x2="20" y1="6" y2="6"/><line x1="4" x2="20" y1="12" y2="12"/><line x1="4" x2="20" y1="18" y2="18"/>',
+  close: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
+};
+function setBurgerIcon(open) {
+  const b = document.getElementById("btnBurger");
+  if (!b) return;
+  b.setAttribute("aria-expanded", open ? "true" : "false");
+  b.setAttribute("aria-label", open ? "Закрыть меню" : "Открыть меню");
+  b.innerHTML = `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor"
+    stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${open ? BURGER_SVG.close : BURGER_SVG.menu}</svg>`;
+}
+
 function toggleMobileNav() {
   const d = document.getElementById("mobileNav");
   const ov = document.getElementById("drawerOverlay");
   if (!d) return;
   const open = d.classList.toggle("open");
   if (ov) ov.classList.toggle("show", open);
-  const burger = document.getElementById("btnBurger");
-  if (burger) burger.textContent = open ? "✕" : "☰";
+  setBurgerIcon(open);
 }
 
 function closeMobileNav() {
-  document.getElementById("mobileNav")?.classList.remove("open");
+  const d = document.getElementById("mobileNav");
+  if (!d || !d.classList.contains("open")) { setBurgerIcon(false); return; }
+  d.classList.remove("open");
   document.getElementById("drawerOverlay")?.classList.remove("show");
-  const burger = document.getElementById("btnBurger");
-  if (burger) burger.textContent = "☰";
+  setBurgerIcon(false);
 }
 
 function renderView() {
@@ -1832,17 +1973,35 @@ function bindAcademy() {
 const acadShot = (label, url) => `<div class="qa-item"><div class="q">${label}</div>
   <div class="a"><a class="link-grad" href="${esc(url || "#")}" target="_blank" rel="noopener noreferrer">Открыть скриншот ↗</a></div></div>`;
 
-/* Ответы кандидата по снимку формы заявки; для старых заявок — прежний формат */
+/* Ответы кандидата по снимку формы заявки; для старых заявок — прежний формат.
+   Поля группируются по секциям (I–IV у контрактной службы). */
+const AC_SECTION_TITLES = {
+  1: "I. Контактная информация",
+  2: "II. Персональная информация",
+  3: "III. ООС Информация",
+  4: "IV. Соглашение и подпись",
+};
+
 function academyQaHtml(a) {
   const snap = Array.isArray(a.formSnapshot) && a.formSnapshot.length ? a.formSnapshot : null;
   if (snap) {
+    let current = null;
     return snap.map(f => {
       const raw = a.answers?.[f.id];
       const shown = Array.isArray(raw) ? raw.join(", ") : String(raw ?? "");
-      if (f.type === "screenshot")
-        return `<div class="qa-item"><div class="q">${esc(f.label)}</div><div class="a">
-          ${shown ? `<a class="link-grad" href="${esc(shown)}" target="_blank" rel="noopener noreferrer">Открыть скриншот ↗</a>` : "—"}</div></div>`;
-      return `<div class="qa-item"><div class="q">${esc(f.label)}</div><div class="a">${esc(shown || "—")}</div></div>`;
+      const parts = [];
+      const sec = Number(f.section) || 0;
+      if (sec && sec !== current) {
+        current = sec;
+        parts.push(`<div class="qa-section">${esc(AC_SECTION_TITLES[sec] || `Секция ${sec}`)}</div>`);
+      }
+      if (f.type === "screenshot") {
+        parts.push(`<div class="qa-item"><div class="q">${esc(f.label)}</div><div class="a">
+          ${shown ? `<a class="link-grad" href="${esc(shown)}" target="_blank" rel="noopener noreferrer">Открыть скриншот ↗</a>` : "—"}</div></div>`);
+      } else {
+        parts.push(`<div class="qa-item"><div class="q">${esc(f.label)}</div><div class="a">${esc(shown || "—")}</div></div>`);
+      }
+      return parts.join("");
     }).join("");
   }
   return `
@@ -1873,9 +2032,17 @@ function openAcademyReview(id, mode = "", kind = "") {
       : (a.comment ? `<div class="review-box" style="margin-top:14px">
         <label class="field"><span>Комментарий проверяющего (${esc(a.reviewedBy || "—")})</span><textarea disabled>${esc(a.comment)}</textarea></label></div>` : "")}
     <div class="modal-actions">
+      ${appKind === "contract" ? `<button class="btn btn-ghost" id="acadBB" title="Готовый BB-код для форума">📋 BB-код</button>` : ""}
       <button class="btn btn-ghost" data-close>Закрыть</button>
       ${(accept || reject) ? `<button class="btn ${reject ? "btn-bad" : "btn-ok"}" id="acadDo">${reject ? "Отклонить" : "Одобрить"}</button>` : ""}
     </div>`);
+
+  // Копирование готового BB-кода (только для контрактной службы)
+  const bbBtn = document.getElementById("acadBB");
+  if (bbBtn) bbBtn.onclick = async () => {
+    const ok = await copyToClipboard(buildContractBB({ ...a, kind: "contract" }));
+    toast(ok ? "BB-код скопирован в буфер обмена" : "Не удалось скопировать. Разрешите доступ к буферу.", ok ? "ok" : "bad");
+  };
 
   const doBtn = document.getElementById("acadDo");
   if (!doBtn) return;
@@ -1912,6 +2079,7 @@ function openAcademyReview(id, mode = "", kind = "") {
    ============================================================ */
 const acDrafts = { academy: null, contract: null }; // черновики форм по направлениям
 const AC_TYPES = [["text", "Текст"], ["number", "Число"], ["screenshot", "Ссылка на скриншот"], ["select", "Выбор из списка"]];
+const AC_SECTIONS = { 1: "I. Контакт", 2: "II. Персональная", 3: "III. ООС", 4: "IV. Соглашение" };
 
 /* Направление, открытое в конструкторе */
 const acKind = () => (window.__acfKind === "contract" ? "contract" : "academy");
@@ -1940,11 +2108,16 @@ async function setAcOpen(kind, open, done) {
 
 function acFieldCard(f, i, total) {
   const sys = f.system === "nick" || f.system === "level";
+  const sec = Number(f.section) || "";
   return `<div class="glass fb-field" data-fi="${i}">
     <div class="fb-head">
       <input type="text" data-act="label" value="${esc(f.label)}" placeholder="Название вопроса">
       <select data-act="type" ${sys ? "disabled" : ""}>
         ${AC_TYPES.map(([v, l]) => `<option value="${v}" ${f.type === v ? "selected" : ""}>${l}</option>`).join("")}
+      </select>
+      <select data-act="section" title="Секция формы (группировка на главной и в BB-коде)">
+        <option value="">Без секции</option>
+        ${[1, 2, 3, 4, 5].map(n => `<option value="${n}" ${sec === n ? "selected" : ""}>${esc(AC_SECTIONS[n] || "Секция " + n)}</option>`).join("")}
       </select>
       <label class="check-row"><input type="checkbox" data-act="req" ${f.required ? "checked" : ""}> Обязательный</label>
       <div class="fb-row">
@@ -2076,6 +2249,10 @@ function bindAcademyForm() {
     if (act === "label") el.oninput = e => fl.label = e.target.value;
     if (act === "ph") el.oninput = e => fl.placeholder = e.target.value;
     if (act === "req") el.onchange = e => fl.required = e.target.checked;
+    if (act === "section") el.onchange = e => {
+      const n = Number(e.target.value);
+      if (n) fl.section = n; else delete fl.section;
+    };
     if (act === "type") el.onchange = e => {
       fl.type = e.target.value;
       if (fl.type === "select" && !(fl.options || []).length) fl.options = ["Вариант 1", "Вариант 2"];
@@ -2322,6 +2499,7 @@ if (S.sessionId) {
   showBootOverlay();
   startPolling(); // опрос подтянет профиль/данные и вызовет enterApp (снимет оверлей)
 }
+
 
 
 
