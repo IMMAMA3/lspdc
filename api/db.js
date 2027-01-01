@@ -843,6 +843,48 @@ const F_PASS = { id: "passport", type: "screenshot", label: "Скриншот п
 const F_LIC = { id: "licenses", type: "screenshot", label: "Скриншот лицензий", placeholder: "https://imgur.com/…  (/licenses + /time)", required: true, options: [] };
 const F_SKILL = { id: "skills", type: "screenshot", label: "Скриншот навыков владения оружием", placeholder: "https://imgur.com/…  (/myskill + /time)", required: true, options: [] };
 
+/* ---------- Контрактная служба: 4 секции / 17 полей (регламент) ---------- */
+const CONTRACT_SECTIONS = {
+  1: "I. Контактная информация",
+  2: "II. Персональная информация",
+  3: "III. ООС Информация",
+  4: "IV. Соглашение и подпись",
+};
+const YES_NO = ["Да", "Нет"];
+const AGREEMENT_RULES = "Я соглашаюсь со всеми правилами и условиями полицейского департамента. " +
+  "Также уверяю, что все данные мною ответы в этой заявке являются правдивыми, " +
+  "и я не имею конфликтов с департаментом, а также не состою в черном списке";
+
+const cf = (id, section, label, extra = {}) => ({
+  id, section, label, type: "text", required: true, options: [], ...extra,
+});
+
+/* Стандартный шаблон контракта: правится в конструкторе /ptd, id полей
+   фиксированы — по ним строится BB-код для форума и синтетический ник. */
+const CONTRACT_FIELDS = () => [
+  /* I. Контактная информация */
+  cf("firstName", 1, "Ваше полное имя", { system: "firstName", placeholder: "John" }),
+  cf("lastName", 1, "Ваша полная фамилия", { system: "lastName", placeholder: "Carter" }),
+  cf("birthDate", 1, "Дата вашего рождения", { placeholder: "01.01.99" }),
+  cf("gender", 1, "Ваш пол", { type: "select", options: ["Мужской", "Женский"] }),
+  cf("phone", 1, "Контактный телефон", { placeholder: "555-0123" }),
+  /* II. Персональная информация */
+  cf("hasGroundLicense", 2, "Имеется ли у Вас разрешение на владение наземным транспортом?", { type: "select", options: YES_NO }),
+  cf("hasAirLicense", 2, "Имеется ли у Вас лицензия на управления авиацией?", { type: "select", options: YES_NO }),
+  cf("hasWeaponLicense", 2, "Имеется ли у Вас лицензия на ношение огнестрельного оружия?", { type: "select", options: YES_NO }),
+  cf("priorService", 2, "Служили ли Вы в силовых структурах? [ Если да, перечислите в каких ]", { placeholder: "Нет / LSPD, 2023" }),
+  /* III. ООС Информация */
+  cf("level", 3, "Ваш игровой уровень", { type: "number", system: "level", placeholder: "12" }),
+  cf("passport", 3, "Скриншот паспорта", { type: "screenshot", placeholder: "https://imgur.com/…  (/showpass + /time)" }),
+  cf("licenses", 3, "Скриншот лицензий", { type: "screenshot", placeholder: "https://imgur.com/…  (/licenses + /time)" }),
+  cf("skills", 3, "Скриншот навыков владения оружием", { type: "screenshot", placeholder: "https://imgur.com/…  (/myskill + /time)" }),
+  /* IV. Соглашение и подпись */
+  cf("agreeRules", 4, AGREEMENT_RULES, { type: "select", options: YES_NO, system: "agree" }),
+  cf("agreeTerms", 4, "Я принимаю условия данного заявления", { type: "select", options: YES_NO, system: "agree" }),
+  cf("date", 4, "Дата заполнения", { placeholder: "дд.мм.гг", system: "date", required: false }),
+  cf("signature", 4, "Подпись", { placeholder: "John Carter" }),
+];
+
 /* Реестр направлений приёма. Порядок ключей = порядок блоков на главной. */
 const APP_KINDS = {
   academy: {
@@ -865,12 +907,9 @@ const APP_KINDS = {
     formDoc: "contract_form/current",
     appCol: "contract_apps",
     defaultOpen: false,  // по ТЗ: контрактная служба закрыта по умолчанию
-    defaultTitle: "Заявление на контрактную службу LSPD",
-    defaultDescription: "Контрактная служба — приём опытных игроков по контракту. Приложите скриншоты паспорта, лицензий и выписки из тира (/myskill), а также ссылку для связи.",
-    defaultFields: () => [
-      F_NICK, F_LEVEL, F_PASS, F_LIC, F_SKILL,
-      { id: "contact", type: "text", label: "Ссылка на VK / Discord", placeholder: "https://vk.com/… или Nick#0000", required: true, options: [] },
-    ],
+    defaultTitle: "CONTRACT SERVICE AND INITIAL SCREENING FORM",
+    defaultDescription: "Заполните все 4 секции формы. Скриншоты загрузите на Imgur (imgur.com) или Yapx (yapx.ru), обязательно с командой /time. Заявка автоматически связывается с ником «Имя_Фамилия» из первых двух полей.",
+    defaultFields: () => CONTRACT_FIELDS(),
   },
 };
 const KIND_KEYS = Object.keys(APP_KINDS);
@@ -899,13 +938,18 @@ function normalizeField(f) {
     : [];
   const field = {
     id: String(f?.id || "").replace(/[^A-Za-z0-9_-]/g, "").slice(0, 40) || newFieldId(),
-    label: String(f?.label || "").trim().slice(0, 160),
+    label: String(f?.label || "").trim().slice(0, 400),
     placeholder: String(f?.placeholder || "").trim().slice(0, 200),
     type,
     required: f?.required !== false,
     options,
   };
-  if (f?.system === "nick" || f?.system === "level") field.system = f.system;
+  // Секция формы (1–4) — для группировки на главной и в BB-коде
+  const sec = Number(f?.section);
+  if (Number.isInteger(sec) && sec >= 1 && sec <= 9) field.section = sec;
+  // Системные поля: ник/уровень + синтетический ник из имени и фамилии + согласия
+  const SYSTEM_KEYS = ["nick", "level", "firstName", "lastName", "agree", "date"];
+  if (SYSTEM_KEYS.includes(f?.system)) field.system = f.system;
   return field;
 }
 
@@ -918,7 +962,10 @@ async function loadForm(db, kind = DEFAULT_KIND) {
   if (!doc) return fallback;
   const fields = (Array.isArray(doc.fields) ? doc.fields : []).map(normalizeField).filter(f => f.label);
   if (!fields.length) return fallback;
-  if (!fields.some(f => f.system === "nick")) {
+  // Ник: либо явное поле nick, либо пара «Имя» + «Фамилия» (контракт) — иначе добавим nick
+  const hasNick = fields.some(f => f.system === "nick");
+  const hasNamePair = fields.some(f => f.system === "firstName") && fields.some(f => f.system === "lastName");
+  if (!hasNick && !hasNamePair) {
     fields.unshift({ ...F_NICK });
   }
   return {
@@ -977,11 +1024,21 @@ function acadCheckLink(url) {
   return "";
 }
 
-/* Валидация ответов по АКТУАЛЬНОЙ форме → { error, values, nick } */
+/* Валидация ответов по АКТУАЛЬНОЙ форме → { error, values, nick }
+   Ник берётся из системного поля nick, а если его нет — синтезируется
+   из «Имя» + «Фамилия» (форма контрактной службы). */
 function validateAcademyAnswers(form, answersIn) {
   const answers = answersIn && typeof answersIn === "object" ? answersIn : {};
   const values = {};
+  const sys = key => form.fields.find(f => f.system === key);
+  const nickField = sys("nick");
+  const firstField = sys("firstName");
+  const lastField = sys("lastName");
+  const dateField = sys("date");
   let nick = "";
+  let first = "";
+  let last = "";
+
   for (const f of form.fields) {
     const raw = answers[f.id];
     if (f.type === "number") {
@@ -996,8 +1053,14 @@ function validateAcademyAnswers(form, answersIn) {
       values[f.id] = n;
       continue;
     }
-    const v = String(raw ?? "").trim();
+    let v = String(raw ?? "").trim();
     if (!v) {
+      // дата заполнения — подставляем текущую, если поле оставили пустым
+      if (f.system === "date") {
+        v = new Date().toLocaleDateString("ru-RU");
+        values[f.id] = v;
+        continue;
+      }
       if (f.required) return { error: `Заполните поле «${f.label}».` };
       continue;
     }
@@ -1009,6 +1072,8 @@ function validateAcademyAnswers(form, answersIn) {
     }
     if (f.type === "select") {
       if (!f.options.includes(v)) return { error: `Поле «${f.label}»: выберите вариант из списка.` };
+      if (f.system === "agree" && v !== "Да")
+        return { error: "Для отправки заявки необходимо согласие — выберите «Да» в разделе «Соглашение»." };
       values[f.id] = v;
       continue;
     }
@@ -1018,8 +1083,19 @@ function validateAcademyAnswers(form, answersIn) {
       if (!NICK_RE.test(v)) return { error: "Никнейм должен быть формата «Имя_Фамилия»." };
       nick = v;
     }
+    if (f.system === "firstName") first = v;
+    if (f.system === "lastName") last = v;
   }
-  if (!nick) return { error: "В форме отсутствует системное поле игрового никнейма — сообщите руководству." };
+
+  // Синтетический ник «Имя_Фамилия» (заявка и проверка статуса по нему)
+  if (!nick && first && last) {
+    const syn = normNick(`${first}_${last}`);
+    if (!NICK_RE.test(syn))
+      return { error: "Имя и фамилия должны содержать только буквы (например John_Carter)." };
+    nick = syn;
+  }
+  if (!nick) return { error: "В форме нет игрового никнейма (поля «Имя» и «Фамилия») — сообщите руководству." };
+  if (dateField && !values[dateField.id]) values[dateField.id] = new Date().toLocaleDateString("ru-RU");
   return { error: "", values, nick };
 }
 
@@ -1055,10 +1131,16 @@ async function opAcademyFormSave(se, db, body) {
     fields.push(nf);
   }
   const nickField = fields.find(f => f.system === "nick");
-  if (!nickField)
-    return errRes("invalid-argument", "В форме обязано остаться системное поле игрового никнейма (по нему проверяется статус заявки).");
-  nickField.type = "text";
-  nickField.required = true;
+  const nameFields = fields.filter(f => f.system === "firstName" || f.system === "lastName");
+  if (!nickField && nameFields.length < 2)
+    return errRes("invalid-argument", "В форме нужен либо никнейм, либо пара полей «Имя» + «Фамилия» — по ним проверяется статус заявки и блокируются дубли.");
+  if (nickField) {
+    nickField.type = "text";
+    nickField.required = true;
+  } else {
+    // ник синтезируется из имени и фамилии → оба поля обязательны и текстовые
+    nameFields.forEach(f => { f.type = "text"; f.required = true; });
+  }
   const prev = await db.get(def.formDoc).catch(() => null);
   const saved = {
     kind: def.key,
@@ -1180,6 +1262,7 @@ async function opAcademyStatus(se, db, body) {
   for (const def of Object.values(APP_KINDS)) {
     const app = await db.get(`${def.appCol}/${key}`).catch(() => null);
     if (!app) continue;
+    const isContract = def.key === "contract";
     apps.push({
       kind: def.key,
       kindRu: def.label,
@@ -1193,6 +1276,12 @@ async function opAcademyStatus(se, db, body) {
       createdAt: Number(app.createdAt) || 0,
       level: Number(app.level) || 0,
       code: String(app.code || ""),
+      // Для контракта возвращаем ответы и снимок формы — из них на главной
+      // кнопкой «Скопировать BB-код» собирается заявка для форума
+      ...(isContract ? {
+        answers: app.answers && typeof app.answers === "object" ? app.answers : {},
+        formSnapshot: Array.isArray(app.formSnapshot) ? app.formSnapshot : [],
+      } : {}),
     });
   }
   if (!apps.length) return errRes("not-found", "Заявка с таким никнеймом не найдена.", 404);
