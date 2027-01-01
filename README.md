@@ -131,6 +131,11 @@ import { createApiHandler } from "../lib/http";   // ✔ так
 (`"../lib/http.js"`), иначе каждый `/api/*` начнёт отдавать `500 FUNCTION_INVOCATION_FAILED`.
 `npm run check:imports` проверяет, что каждый импорт находит файл и экспорт.
 
+**Не меняйте `module`/`moduleResolution` в `tsconfig.json` на `ESNext`/`Bundler`:** Vercel компилирует
+функции локальным `tsc` и берёт настройки именно из этого файла. При `ESNext` на выходе получается
+ESM-JS при CommonJS-пакете → `SyntaxError: Cannot use import statement outside a module` → 500.
+Рабочая связка: `"module": "Node16"`, `"moduleResolution": "Node16"` и **без** `"type": "module"`.
+
 ## API
 
 Единый формат ответа:
