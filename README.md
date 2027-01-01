@@ -67,6 +67,22 @@ scripts/             локальные проверки (импорты, self-t
 3. **Project Settings → API**: скопируйте `Project URL` и секретный ключ `sb_secret_…`
    (или `service_role` JWT).
 
+#### Миграция уже существующей базы
+
+`supabase/schema.sql` можно запускать на базе, созданной прошлой версией проекта — он:
+
+* создаёт недостающие таблицы (`create table if not exists`);
+* **добавляет недостающие колонки** (`alter table … add column if not exists`) —
+  например `applications.nickname_norm`, `applications.level`, `applications.form_snapshot`,
+  `applications.code`, `applications.reviewed_at`, `reports.reviewed_at`, `reports.type`;
+* заполняет `nickname_norm` из `nickname` (`lower(trim(...))`) и проставляет значения по умолчанию;
+* только после этого создаёт индексы, поэтому ошибка `column "nickname_norm" does not exist`
+  на существующей базе больше не возникает;
+* не перезаписывает существующие настройки и матрицу прав (`on conflict do nothing`).
+
+Данные из Firebase автоматически не переносятся: аккаунты создаются заново через `/setup` и панель
+(пароли хранятся в другом формате — scrypt вместо Firebase-хэша).
+
 ### 2. Переменные окружения (Vercel → Settings → Environment Variables)
 
 | Переменная | Значение |
@@ -101,6 +117,19 @@ npx vercel dev    # сайт + API на http://localhost:3000
 ```
 
 `start.bat` поднимает только статику (без API) — для проверки вёрстки.
+
+### Правило импортов (важно)
+
+`package.json` **не** объявляет `"type": "module"`, поэтому Vercel собирает функции как
+**CommonJS** — относительные импорты пишутся без расширения:
+
+```ts
+import { createApiHandler } from "../lib/http";   // ✔ так
+```
+
+Если когда-нибудь добавите `"type": "module"`, все относительные импорты обязаны получить `.js`
+(`"../lib/http.js"`), иначе каждый `/api/*` начнёт отдавать `500 FUNCTION_INVOCATION_FAILED`.
+`npm run check:imports` проверяет, что каждый импорт находит файл и экспорт.
 
 ## API
 
@@ -249,11 +278,14 @@ npm run typecheck       # проверка типов (нужен npm install)
 | Симптом | Причина и решение |
 |---|---|
 | `500` «База не настроена» | не заданы `SUPABASE_URL` / `SUPABASE_SERVICE_ROLE_KEY` (Environment Variables → Redeploy) |
+| `column "nickname_norm" does not exist` при запуске схемы | база создана прошлой версией проекта — запустите обновлённый `supabase/schema.sql` (он добавляет колонки через `add column if not exists`) |
+| В SQL Editor появились `NOTICE` про индексы | в старых данных есть дубли ников или pending-заявок: индексы не созданы, но API работает (дубли проверяются кодом). Уберите дубли и запустите схему снова |
 | `/api/health` показывает `error: …` у таблиц | не выполнен `supabase/schema.sql` |
 | `permission denied for table users` | использован publishable/anon-ключ вместо `sb_secret_…` |
 | `Неверный логин или пароль` при верных данных | в `users.password` лежит хэш другого формата — задайте пароль заново через панель |
 | Заявки «закрыты», хотя должны быть открыты | переключатель приёма на вкладке «Формы заявок» |
 | Вход срабатывает, но кабинет пуст | `/api/health` → таблицы; проверьте консоль Vercel (`[api/db] …`) |
+| `500 FUNCTION_INVOCATION_FAILED` на всех `/api/*` | функции собираются как CommonJS. Если в `package.json` появился `"type": "module"` — добавьте `.js` в относительные импорты или уберите `"type"`. Проверьте `npm run check:imports` |
 
 ## Безопасность
 
