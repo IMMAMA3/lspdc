@@ -17,6 +17,8 @@ import { normNick } from "./text";
 export const FORM_TYPES = ["text", "number", "screenshot", "select"];
 /** Типы полей формы отчёта инструктора (кабинет, шире, чем у заявок). */
 export const REPORT_FIELD_TYPES = ["text", "textarea", "radio", "checkbox", "select", "number"];
+/** Типы полей со списком вариантов (options) — для них варианты сохраняются всегда. */
+export const OPTION_FIELD_TYPES = ["select", "radio", "checkbox"];
 export const ACADEMY_KIND = "academy";
 export const CONTRACT_KIND = "contract";
 export const KIND_KEYS = [ACADEMY_KIND, CONTRACT_KIND];
@@ -168,11 +170,15 @@ export const otherKindOf = (key: string) => (key === ACADEMY_KIND ? APP_KINDS[CO
 /** Приведение поля формы к безопасному виду. */
 export function normalizeField(field: any, allowedTypes: string[] = FORM_TYPES): FormField {
   const type = allowedTypes.includes(field?.type) ? String(field.type) : "text";
-  const options = type === "select"
-    ? (Array.isArray(field?.options) ? field.options : [])
-        .map((option: unknown) => String(option).trim().slice(0, 120))
-        .filter(Boolean)
-        .slice(0, 30)
+  // Варианты выбора сохраняем для ВСЕХ списочных типов (radio/checkbox/select).
+  // Раньше массив options обнулялся для radio — из-за этого после перезагрузки
+  // страницы пропадали варианты поля «Тип экзамена» и выплаты по ним.
+  const rawOptions = Array.isArray(field?.options) ? field.options : [];
+  const listOptions: string[] = rawOptions
+    .map((option: unknown) => String(option ?? "").trim().slice(0, 120))
+    .filter((option: string) => option.length > 0);
+  const options: string[] = OPTION_FIELD_TYPES.includes(type)
+    ? Array.from(new Set<string>(listOptions)).slice(0, 30)
     : [];
   const out: FormField = {
     id: String(field?.id || "").replace(/[^A-Za-z0-9_-]/g, "").slice(0, 40) || newFieldId(),
@@ -231,7 +237,8 @@ export async function loadForms(): Promise<Record<string, FormDoc>> {
 export async function loadReportForm(): Promise<FormDoc> {
   const saved = await getSetting<any>(REPORT_FORM_KEY).catch(() => null);
   if (!saved || !Array.isArray(saved.fields) || !saved.fields.length) return defaultReportForm();
-  // Типы radio/textarea/checkbox — валидные для формы отчёта (не только для заявок)
+  // Типы radio/textarea/checkbox — валидные для формы отчёта (не только для заявок),
+  // а options сохраняются для radio/checkbox/select (см. normalizeField).
   const fields = saved.fields.map((field: any) => normalizeField(field, REPORT_FIELD_TYPES)).filter((field: FormField) => field.label);
   if (!fields.length) return defaultReportForm();
   const base = defaultReportForm();
@@ -242,6 +249,48 @@ export async function loadReportForm(): Promise<FormDoc> {
     open: true,
     fields,
   };
+}
+
+/**
+ * Сохранение формы отчёта инструктора из конструктора /ptd.
+ * Массив options у полей «Один из списка» (radio), «Несколько из списка» (checkbox)
+ * и «Выпадающий список» (select) нормализуется и сохраняется в JSONB app_settings.
+ */
+export async function saveReportForm(raw: any, updatedBy: string): Promise<FormDoc> {
+  const prev = await loadReportForm();
+  const input = raw && typeof raw === "object" ? raw : {};
+  const fieldsIn = Array.isArray(input.fields) ? input.fields : [];
+  if (!fieldsIn.length) throw Object.assign(new Error("Добавьте хотя бы одно поле."), { code: "invalid-argument" });
+  if (fieldsIn.length > 40) {
+    throw Object.assign(new Error("Слишком много полей (максимум 40)."), { code: "invalid-argument" });
+  }
+
+  const fields: FormField[] = [];
+  const seen = new Set<string>();
+  for (const field of fieldsIn) {
+    const normalized = normalizeField(field, REPORT_FIELD_TYPES);
+    if (!normalized.label) {
+      throw Object.assign(new Error("У каждого поля должно быть название."), { code: "invalid-argument" });
+    }
+    if (OPTION_FIELD_TYPES.includes(normalized.type) && !normalized.options.length) {
+      throw Object.assign(new Error(`Поле «${normalized.label}»: добавьте хотя бы один вариант выбора.`), {
+        code: "invalid-argument",
+      });
+    }
+    if (seen.has(normalized.id)) normalized.id = newFieldId();
+    seen.add(normalized.id);
+    fields.push(normalized);
+  }
+
+  const saved = {
+    title: String(input.title || "").trim().slice(0, 160) || prev.title,
+    description: String(input.description ?? prev.description).trim().slice(0, 500),
+    fields,
+    updatedAt: Date.now(),
+    updatedBy,
+  };
+  await putSetting(REPORT_FORM_KEY, saved);
+  return { kind: "report", title: saved.title, description: saved.description, open: true, fields: saved.fields };
 }
 
 /** Сохранение формы направления из конструктора /ptd. */
@@ -262,7 +311,7 @@ export async function saveForm(kind: string, raw: any, updatedBy: string): Promi
     if (!normalized.label) {
       throw Object.assign(new Error("У каждого поля должно быть название."), { code: "invalid-argument" });
     }
-    if (normalized.type === "select" && !normalized.options.length) {
+    if (OPTION_FIELD_TYPES.includes(normalized.type) && !normalized.options.length) {
       throw Object.assign(new Error(`Поле «${normalized.label}»: добавьте хотя бы один вариант выбора.`), {
         code: "invalid-argument",
       });

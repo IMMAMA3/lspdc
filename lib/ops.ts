@@ -69,8 +69,8 @@ import {
   loadReportForm,
   NICK_RE,
   otherKindOf,
-  REPORT_FORM_KEY,
   saveForm,
+  saveReportForm,
   setFormOpen,
   validateAnswers,
 } from "./forms";
@@ -399,11 +399,30 @@ export const opSet: OpFn = async (se, body) => {
     if (!legacyPerm(p, "build_forms") && !canPerm(p, "can_edit_academy_form", se.matrix)) {
       return deny("Нет доступа к конструктору форм.");
     }
-    return ok(await mergeSetting(REPORT_FORM_KEY, data));
+    try {
+      // Нормализуем поля и сохраняем options (radio/checkbox/select) в JSONB app_settings.
+      const form = await saveReportForm(data, myNick(se));
+      return ok(form);
+    } catch (error: any) {
+      // Валидация формы — это ошибка запроса (400), а не сбой базы
+      if (error?.code === "invalid-argument") return fail("invalid-argument", String(error.message));
+      throw error;
+    }
   }
 
   if (col === "payouts") {
     if (!legacyPerm(p, "set_payouts")) return deny("Нет доступа к настройке выплат.");
+    // Суммы выплат по вариантам «Тип экзамена»: значения сливаются с уже сохранёнными
+    // (mergeSetting делает merge по ключам values), приводим их к неотрицательным числам.
+    if (data?.values && typeof data.values === "object") {
+      const values: Record<string, number> = {};
+      for (const [rawKey, rawValue] of Object.entries(data.values)) {
+        const key = String(rawKey ?? "").trim().slice(0, 120);
+        if (!key) continue;
+        values[key] = Math.max(0, Math.round(Number(rawValue) || 0));
+      }
+      return ok(await mergeSetting("payouts", { ...data, values }));
+    }
     return ok(await mergeSetting("payouts", data));
   }
 
