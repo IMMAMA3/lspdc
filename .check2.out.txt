@@ -1,0 +1,7 @@
+package.json: valid, type=module, engines.node=26.x
+api/db.js: OK
+api/logs.js: OK
+api/firebase.js: OK
+app.js: OK
+landing.js: OK
+import api/db.js: OK (handler=function, runtime=edge)
