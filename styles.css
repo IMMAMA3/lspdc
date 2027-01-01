@@ -180,16 +180,79 @@ html{scroll-padding-top:120px}
 }
 .nav-menu-ico{width:16px;height:16px;flex:0 0 auto;opacity:.8}
 
-/* Профиль справа: «Ник · Должность» в одну строку */
-.user-chip{display:flex;align-items:center;gap:10px;flex:0 0 auto;white-space:nowrap}
-.user-meta{display:flex;align-items:center;gap:6px;line-height:1.2;text-align:right}
-.user-meta b{font-size:13px;font-weight:800}
-.user-meta span{font-size:11.5px;color:var(--muted)}
-.user-sep{opacity:.5}
-.avatar{
-  width:36px;height:36px;border-radius:11px;display:grid;place-items:center;font-weight:800;
-  background:linear-gradient(135deg,#06b6d4,#8b5cf6);box-shadow:inset 0 0 0 1px rgba(255,255,255,.3);
+/* ---------- Профиль справа: компактная капсула (User Pill) ---------- */
+.user-pill{position:relative;flex:0 0 auto;display:flex;align-items:center}
+.user-pill-btn{
+  display:flex;align-items:center;gap:9px;height:44px;padding:0 10px 0 4px;
+  border-radius:999px;border:1px solid rgba(255,255,255,.1);
+  background:rgba(255,255,255,.05);color:var(--ink);cursor:pointer;
+  font:600 13px/1.1 "Segoe UI",sans-serif;white-space:nowrap;flex:0 0 auto;
+  transition:background .18s var(--ease), border-color .18s var(--ease), box-shadow .18s var(--ease);
 }
+.user-pill-btn:hover{background:rgba(255,255,255,.08);border-color:rgba(255,255,255,.18)}
+.user-pill-btn:focus-visible{outline:2px solid rgba(77,163,255,.65);outline-offset:2px}
+.user-pill.open .user-pill-btn{
+  border-color:rgba(77,163,255,.42);
+  box-shadow:0 0 0 1px rgba(77,163,255,.16), 0 12px 28px rgba(2,6,23,.5)
+}
+/* Тактический аватар: ровные 36×36 (не сжимается), тёмно-синий градиент,
+   тонкая обводка под цвет должности и зелёный индикатор онлайна */
+.user-avatar{
+  position:relative;width:36px;height:36px;flex:0 0 36px;
+  border-radius:11px;display:grid;place-items:center;
+  font:800 12.5px/1 "Segoe UI",sans-serif;letter-spacing:.4px;
+  color:var(--ua-ink,#EAF0FF);text-shadow:0 1px 3px rgba(2,6,23,.55);
+  background:linear-gradient(140deg,#101B33 0%,#17264A 52%,#22386A 100%);
+  box-shadow:
+    inset 0 0 0 1px rgba(255,255,255,.1),
+    0 0 0 1px var(--ua-from,#3B82F6),
+    0 6px 16px rgba(2,6,23,.45);
+}
+.user-avatar::after{
+  content:"";position:absolute;right:-2px;bottom:-2px;width:9px;height:9px;border-radius:50%;
+  background:var(--ok);border:2px solid #0A1020;box-shadow:0 0 8px rgba(52,211,153,.9);
+}
+.user-pill-text{display:grid;gap:3px;line-height:1.1;text-align:left;min-width:0;max-width:186px}
+.user-pill-text b{
+  font-size:13px;font-weight:800;letter-spacing:.2px;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap
+}
+.user-pill-role{display:flex;min-width:0}
+.user-pill-role .chip{padding:1px 8px;font-size:10.5px;gap:4px;line-height:1.45;max-width:100%}
+.user-pill-role .chip .pfx-ico{width:11px;height:11px}
+.user-pill-role .pfx-text{max-width:148px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.user-pill-chev{width:14px;height:14px;flex:0 0 auto;opacity:.55;transition:transform .2s var(--ease)}
+.user-pill.open .user-pill-chev{transform:rotate(180deg)}
+
+/* Выпадающее меню профиля: данные доступа + выход из системы */
+.user-menu{
+  position:absolute;top:calc(100% + 10px);right:0;z-index:85;width:268px;padding:12px;
+  display:grid;gap:10px;border-radius:16px;border:1px solid var(--stroke-2);
+  background:linear-gradient(165deg,rgba(20,28,50,.98),rgba(13,19,34,.98));
+  box-shadow:0 26px 54px rgba(2,6,23,.62), 0 0 0 1px rgba(77,163,255,.06);
+  opacity:0;visibility:hidden;pointer-events:none;transform:translateY(-6px);
+  transition:opacity .16s var(--ease), transform .16s var(--ease);
+}
+.user-pill.open .user-menu{opacity:1;visibility:visible;pointer-events:auto;transform:translateY(0)}
+.user-menu-head{display:grid;gap:6px;justify-items:start;padding:2px 4px}
+.user-menu-head b{font-size:13.5px;font-weight:800;letter-spacing:.2px;word-break:break-word}
+.user-menu-role{display:flex;min-width:0}
+.user-menu-role .chip{font-size:10.5px;padding:2px 9px;gap:5px}
+.user-menu-level{font-size:11px;color:var(--muted);line-height:1.5}
+.user-menu-sep{height:1px;background:var(--stroke)}
+.user-menu-item{
+  display:flex;align-items:center;gap:9px;width:100%;height:38px;padding:0 11px;
+  border-radius:11px;border:1px solid transparent;background:transparent;
+  color:var(--ink);font:700 12.5px/1 "Segoe UI",sans-serif;cursor:pointer;text-align:left;
+  transition:background .16s var(--ease), border-color .16s var(--ease), color .16s var(--ease);
+}
+.user-menu-item:hover{background:rgba(255,255,255,.07);border-color:var(--stroke-2)}
+.user-menu-item:focus-visible{outline:2px solid rgba(77,163,255,.65);outline-offset:2px}
+.user-menu-item.danger{color:#FECDD3}
+.user-menu-item.danger:hover{background:rgba(244,63,94,.16);border-color:rgba(244,63,94,.42);color:#fff}
+/* Превью капсулы в редакторе «Дизайн префиксов» */
+.user-pill.preview .user-pill-btn{cursor:default}
+.user-pill.preview .user-pill-chev{display:none}
 /* Отступ сверху учитывает высоту липкой шапки — заголовки разделов всегда полностью видны */
 .content{width:min(1440px,calc(100% - 28px));margin:26px auto 60px;display:grid;gap:18px;padding-top:10px}
 /* Внутренние фильтры страниц (вкладки внутри разделов, НЕ шапка) */
@@ -404,9 +467,10 @@ td .sub{display:block;font-size:11.5px;color:var(--muted)}
 
 /* ---------- Адаптив шапки ---------- */
 @media(max-width:1280px){
-  /* На средних ширинах прячем текст профиля (остаются аватар и выход) —
-     пяти группам навигации становится достаточно места */
-  .user-meta{display:none}
+  /* На средних ширинах в капсуле профиля остаются аватар, ник и «шеврон»:
+     бейдж должности скрываем, чтобы пяти группам навигации хватало места */
+  .user-pill-role{display:none}
+  .user-pill-text{max-width:130px}
 }
 @media(max-width:1080px){
   /* Ещё компактнее: короче подписи групп, чтобы шапка не переносилась */
@@ -440,7 +504,9 @@ td .sub{display:block;font-size:11.5px;color:var(--muted)}
 @media(max-width:1024px){
   #navTabs{display:none}
   #btnBurger{display:inline-flex}
-  .user-meta{display:none}
+  /* В капсуле профиля бейдж должности скрыт — на телефоне места мало */
+  .user-pill-role{display:none}
+  .user-pill-text{max-width:140px}
   .topbar{gap:10px}
 
   /* Выдвижная панель под шапкой */
@@ -581,9 +647,9 @@ tbody tr:hover{background:rgba(77,163,255,.05);box-shadow:inset 2px 0 0 var(--bl
 @keyframes pfxGlint{0%,55%,100%{transform:translateX(-55%)}28%{transform:translateX(55%)}}
 .chip.pfx-pulse{animation:pfxPulse 3.2s ease-in-out infinite}
 @keyframes pfxPulse{0%,100%{filter:brightness(1)}50%{filter:brightness(1.22) saturate(1.15)}}
-/* Компактный бейдж в шапке профиля */
-.user-meta .chip.pos{font-size:11px;padding:2px 8px;gap:5px}
-.user-meta .chip.pos .pfx-ico{width:12px;height:12px}
+/* Компактный бейдж в капсуле профиля */
+.user-pill-role .chip.pos{font-size:10.5px;padding:1px 8px;gap:4px}
+.user-pill-role .chip.pos .pfx-ico{width:11px;height:11px}
 /* Кнопки-иконки в «Действиях» таблицы состава */
 .btn-sm.btn-icon{width:34px;height:34px;padding:0;flex:0 0 auto}
 
@@ -658,5 +724,163 @@ table.matrix th .sub{display:block;font-size:10.5px;color:var(--muted);text-tran
 .land-closed b{font-size:16px;color:#fbbf24}
 .land-closed span{font-size:13.5px;color:var(--muted)}
 
+
+
+/* ============================================================
+   «Состав отдела» — карточки сотрудников в тактическом стиле LSPD OS
+   ============================================================ */
+.roster-head{display:grid;gap:4px;min-width:0}
+.roster-head .hint{max-width:660px}
+
+/* Панель статистики: всего + разбивка по ключевым должностям */
+.roster-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(162px,1fr));gap:12px}
+.roster-stat{
+  position:relative;display:grid;grid-template-columns:auto 1fr;grid-template-rows:auto auto;
+  align-items:center;gap:2px 10px;padding:14px 16px;border-radius:16px;overflow:hidden
+}
+.roster-stat::before{
+  content:"";position:absolute;inset:0 auto 0 0;width:3px;
+  background:linear-gradient(180deg,var(--blue-neon),var(--violet));opacity:.85
+}
+.roster-stat-ico{
+  grid-row:1/3;width:34px;height:34px;border-radius:11px;display:grid;place-items:center;
+  color:#BFDBFE;background:rgba(59,130,246,.14);border:1px solid rgba(96,165,250,.24)
+}
+.roster-stat b{font-size:22px;line-height:1.1;font-weight:800;letter-spacing:.2px}
+.roster-stat-label{font-size:10.5px;color:var(--muted);text-transform:uppercase;letter-spacing:.6px;font-weight:700}
+.roster-stat.is-total::before{background:linear-gradient(180deg,#7DD3FC,#8B5CF6)}
+.roster-stat.is-dev::before{background:linear-gradient(180deg,#A78BFA,#DB2777)}
+.roster-stat.is-dev .roster-stat-ico{color:#E9D5FF;background:rgba(139,92,246,.16);border-color:rgba(167,139,250,.3)}
+
+/* Поиск по нику + табы должностей */
+.roster-bar{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:14px 16px}
+.roster-search{
+  position:relative;display:flex;align-items:center;gap:9px;flex:1 1 240px;min-width:190px;
+  height:42px;padding:0 14px;border-radius:12px;color:var(--muted);
+  border:1px solid var(--stroke);background:rgba(10,15,35,.45);
+  transition:border-color .2s var(--ease), box-shadow .2s var(--ease)
+}
+.roster-search:focus-within{border-color:rgba(139,92,246,.8);box-shadow:0 0 0 4px rgba(139,92,246,.16)}
+.roster-search svg{flex:0 0 auto;opacity:.7}
+.roster-search input{
+  flex:1 1 auto;min-width:0;
+  height:auto;padding:0;border:none;background:transparent;box-shadow:none;
+  color:var(--ink);font-size:14px
+}
+.roster-search input:focus{outline:none;border:none;box-shadow:none}
+.roster-search input::-webkit-search-cancel-button{filter:invert(.65);cursor:pointer}
+.roster-tabs{flex:0 0 auto}
+
+/* Переключатель вида «Карточки / Таблица» */
+.roster-mode{
+  display:inline-flex;gap:2px;padding:3px;border-radius:12px;
+  border:1px solid var(--stroke);background:rgba(10,15,35,.45)
+}
+.roster-mode-btn{
+  display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 11px;
+  border-radius:9px;border:1px solid transparent;background:transparent;cursor:pointer;
+  color:var(--muted);font:700 12px/1 "Segoe UI",sans-serif;white-space:nowrap;
+  transition:color .16s var(--ease), background .16s var(--ease), border-color .16s var(--ease)
+}
+.roster-mode-btn:hover{color:var(--ink);background:var(--glass-2)}
+.roster-mode-btn.active{
+  color:#fff;border-color:var(--stroke-2);
+  background:linear-gradient(120deg,rgba(59,130,246,.26),rgba(139,92,246,.26));
+  box-shadow:0 0 0 1px rgba(139,92,246,.18)
+}
+
+/* Адаптивная сетка карточек: 1 → 2 → 3 колонки */
+.roster-grid{display:grid;grid-template-columns:1fr;gap:14px}
+@media(min-width:768px){.roster-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(min-width:1180px){.roster-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
+
+/* Карточка сотрудника: тёмное стекло, тонкая рамка, цвет должности, hover */
+.roster-card{
+  position:relative;display:grid;gap:14px;padding:16px;border-radius:18px;overflow:hidden;
+  border:1px solid rgba(255,255,255,.1);background:rgba(255,255,255,.05);
+  transition:transform .22s var(--ease), box-shadow .22s var(--ease), border-color .22s var(--ease)
+}
+.roster-card::before{
+  content:"";position:absolute;inset:0;pointer-events:none;opacity:.16;
+  background:radial-gradient(420px 160px at 0% 0%, var(--rc-from,#3B82F6), transparent 70%);
+  transition:opacity .22s var(--ease)
+}
+.roster-card::after{
+  content:"";position:absolute;left:0;right:0;top:0;height:2px;
+  background:linear-gradient(90deg,var(--rc-from,#3B82F6),var(--rc-to,#8B5CF6));opacity:.85
+}
+.roster-card:hover{
+  transform:translate3d(0,-3px,0);
+  border-color:var(--rc-from,#3B82F6);
+  box-shadow:0 20px 44px rgba(2,6,23,.55)
+}
+.roster-card:hover::before{opacity:.28}
+.roster-card.is-me{border-color:rgba(77,163,255,.5);box-shadow:0 0 0 1px rgba(77,163,255,.18)}
+.roster-card.is-dev::after{background:linear-gradient(90deg,#7C3AED,#DB2777 55%,#F5C66B)}
+
+.roster-card-top{position:relative;z-index:1;display:flex;align-items:center;gap:12px;min-width:0}
+/* Тактический аватар с инициалами (ровный квадрат, без растянутых картинок) */
+.roster-avatar{
+  position:relative;width:46px;height:46px;flex:0 0 46px;border-radius:14px;
+  display:grid;place-items:center;font:800 14px/1 "Segoe UI",sans-serif;letter-spacing:.5px;
+  color:var(--rc-ink,#EAF0FF);text-shadow:0 1px 3px rgba(2,6,23,.6);
+  background:linear-gradient(140deg,#0E1830 0%,#16264A 55%,#20376A 100%);
+  box-shadow:
+    inset 0 0 0 1px rgba(255,255,255,.1),
+    0 0 0 1px var(--rc-from,#3B82F6),
+    0 8px 18px rgba(2,6,23,.5)
+}
+.roster-avatar.sm{width:32px;height:32px;flex:0 0 32px;border-radius:10px;font-size:11px}
+.roster-id{display:grid;gap:3px;min-width:0}
+.roster-nick{
+  font-size:15px;font-weight:800;letter-spacing:.25px;color:#fff;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap
+}
+.roster-date{font-size:11px;color:var(--muted);letter-spacing:.2px}
+.roster-me{
+  margin-left:auto;flex:0 0 auto;padding:2px 8px;border-radius:99px;
+  font-size:10px;font-weight:800;letter-spacing:.6px;text-transform:uppercase;color:#BAE6FD;
+  border:1px solid rgba(125,211,252,.35);background:rgba(14,165,233,.16)
+}
+.roster-card-foot{position:relative;z-index:1;display:flex;align-items:center;gap:8px;min-width:0}
+.roster-card-foot .chip{max-width:100%}
+.roster-card-foot .pfx-text{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.roster-cell{display:flex;align-items:center;gap:10px;min-width:0}
+.skel-card .roster-avatar{box-shadow:none;background:rgba(255,255,255,.06)}
+.skel-card .roster-id{gap:8px}
+
+/* Технический бейдж системной роли Developer */
+.chip.roster-dev{
+  gap:6px;padding:3px 10px;border-radius:9px;
+  font:700 11px/1.45 Consolas,monospace;letter-spacing:.6px;text-transform:uppercase;color:#E9D5FF;
+  border:1px dashed rgba(167,139,250,.55);background:rgba(139,92,246,.12)
+}
+.chip.roster-dev svg{opacity:.85}
+
+/* Табличный вид */
+.roster-table table{font-size:13.5px}
+.roster-table td{padding:10px 14px}
+
+/* На планшетах и телефонах капсула стоит по центру шапки: меню прижимаем
+   к правому краю шапки (position:fixed работает от topbar — у .glass есть transform) */
+@media(max-width:1024px){
+  .user-menu{position:fixed;top:80px;right:14px;width:min(280px,calc(100vw - 28px))}
+}
+
+/* Узкие экраны: компактная капсула профиля и плитки статистики */
+@media(max-width:520px){
+  .user-pill-text{max-width:104px}
+  .user-pill-btn{gap:7px;padding:0 8px 0 3px}
+  .user-menu{width:min(268px,calc(100vw - 24px))}
+  .roster-mode-btn span{display:none}
+  .roster-stat{padding:12px}
+  .roster-stat b{font-size:19px}
+  .roster-bar{padding:12px;gap:10px}
+  .roster-tabs{width:100%}
+  .roster-avatar{width:42px;height:42px;flex:0 0 42px;border-radius:13px;font-size:13px}
+}
+@media(max-width:390px){
+  .user-pill-text{display:none}
+}
 
 

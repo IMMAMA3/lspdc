@@ -18,7 +18,8 @@
     "check:imports": "node scripts/check-imports.mjs",
     "selftest": "node scripts/selftest.mjs",
     "smoke:prefixes": "node scripts/prefix-smoke.mjs",
+    "smoke:views": "node scripts/views-smoke.mjs",
     "typecheck": "tsc --noEmit",
-    "test": "npm run check && npm run check:imports && npm run selftest && npm run smoke:prefixes"
+    "test": "npm run check && npm run check:imports && npm run selftest && npm run smoke:prefixes && npm run smoke:views"
   }
 }

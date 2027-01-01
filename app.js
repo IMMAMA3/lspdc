@@ -117,6 +117,8 @@ const S = {
   reportsLoaded: false, // список отчётов получен с сервера (до этого на дашборде — кеш-зеркало)
   academy: [],          // заявки обоих направлений: Академия (academy_apps) и Контракт (contract_apps)
   integrations: {},
+  /* «Состав отдела» — открытый справочник сотрудников (id/nickname/role/created_at) */
+  roster: { users: [], status: "idle", error: null, loadedAt: 0, q: "", tab: "all", mode: "cards" },
   ptd: { rows: [], status: "idle", error: null, loadedAt: 0, q: "", rankSel: "" }, // состав PTD (кэш Google Таблицы)
   logs: { rows: [], status: "idle", error: null, loadedAt: 0, page: 1, q: "", typeSel: "" }, // живой журнал LSPD
   view: "dash", inApp: false,
@@ -355,16 +357,75 @@ const posBadge = u => {
   return prefixBadge(pos, null, { cls });
 };
 
-/* Шапка профиля (справа вверху): ник + настроенный бейдж должности */
+/* ============================================================
+   Шапка профиля: компактная капсула (User Pill) + меню
+   ============================================================
+   Слева — тактический аватар 36×36 с инициалами и обводкой под
+   цвет текущей должности, справа в две строки — ник и мини-бейдж
+   должности. Выход из системы живёт внутри выпадающего меню,
+   поэтому в самой шапке нет лишних кнопок. */
+const userInitials = nick => rosterInitials(nick);
+
+/* Закрыть меню профиля */
+function closeUserMenu() {
+  const pill = document.getElementById("userPill");
+  const btn = document.getElementById("userPillBtn");
+  if (pill) pill.classList.remove("open");
+  if (btn) btn.setAttribute("aria-expanded", "false");
+}
+
+/* Открыть/закрыть меню профиля по клику на капсулу */
+function toggleUserMenu(force) {
+  const pill = document.getElementById("userPill");
+  const btn = document.getElementById("userPillBtn");
+  if (!pill || !btn) return;
+  const open = force === undefined ? !pill.classList.contains("open") : !!force;
+  pill.classList.toggle("open", open);
+  btn.setAttribute("aria-expanded", open ? "true" : "false");
+  if (open) btn.focus({ preventScroll: true });
+}
+
+/* Капсула профиля: аватар-инициалы, ник и мини-бейдж должности */
 function renderUserChip() {
   const p = S.profile;
   if (!p) return;
+  const nick = nickOf(p);
+  const acc = rosterAccent(positionOf(p));
   const nameEl = document.getElementById("uiUserName");
   const roleEl = document.getElementById("uiUserRole");
   const avEl = document.getElementById("uiUserAvatar");
-  if (nameEl) nameEl.textContent = nickOf(p);
+  if (nameEl) nameEl.textContent = nick;
   if (roleEl) roleEl.innerHTML = posBadge(p);
-  if (avEl) avEl.textContent = nickOf(p).trim().charAt(0).toUpperCase();
+  if (avEl) {
+    avEl.textContent = userInitials(nick);
+    avEl.style.setProperty("--ua-from", acc.from);
+    avEl.style.setProperty("--ua-to", acc.to);
+    avEl.style.setProperty("--ua-ink", acc.color);
+  }
+  // Выпадающее меню: ник, должность и уровень доступа
+  const menuNick = document.getElementById("uiMenuNick");
+  const menuRole = document.getElementById("uiMenuRole");
+  const menuLevel = document.getElementById("uiMenuLevel");
+  if (menuNick) menuNick.textContent = nick;
+  if (menuRole) menuRole.innerHTML = posBadge(p);
+  if (menuLevel) {
+    const lvl = posLevel(p);
+    const title = posTitle(p);
+    const rights = permSet(p).size;
+    menuLevel.textContent = `Уровень доступа ${lvl} · ${title} · прав: ${rights}/${PERM_KEYS.length}`;
+  }
+}
+
+/* Обработчики капсулы: клик, клик вне, Escape — навешиваются один раз */
+let userPillBound = false;
+function bindUserPill() {
+  if (userPillBound) return;
+  const btn = document.getElementById("userPillBtn");
+  if (!btn) return;
+  userPillBound = true;
+  btn.addEventListener("click", e => { e.stopPropagation(); toggleUserMenu(); });
+  document.addEventListener("click", e => { if (!e.target.closest("#userPill")) closeUserMenu(); });
+  document.addEventListener("keydown", e => { if (e.key === "Escape") closeUserMenu(); });
 }
 
 /* Применение дизайна с сервера: шапка + таблицы. Несохранённый черновик
@@ -374,6 +435,7 @@ function applyPrefixes(raw) {
   if (S.view !== "prefixes") pfxDraft = null;
   renderUserChip();
   if (S.view === "users") updateUsersTable();
+  if (S.view === "roster") renderRosterBody(); // бейджи в карточках состава отдела
 }
 
 /* Загрузка дизайна префиксов (app_settings → role_prefixes) */
@@ -553,6 +615,7 @@ async function guardSession(ex) {
 }
 
 function doLogout() {
+  closeUserMenu(); // меню профиля закрываем сразу
   stopPolling(); // опрос сервера прежнего пользователя останавливаем
   // Серверная сессия хранится в подписанном токене: просим сервер удалить cookie
   fetch(apiBase() + "/api/auth/logout", { method: "POST", credentials: "include" }).catch(() => { });
@@ -646,7 +709,7 @@ const editingGuard = () => {
   return false;
 };
 // Экраны с формами: полный рендер запрещён всегда (только точечные обновления списков)
-const isFormView = () => ["fill", "users", "builder", "payroll", "academy_form", "rbac", "prefixes"].includes(S.view);
+const isFormView = () => ["fill", "users", "builder", "payroll", "academy_form", "rbac", "prefixes", "roster"].includes(S.view);
 // Перерисовать вью, только если это не собьёт ввод пользователя
 const safeRenderView = () => {
   if (!S.inApp || isFormView() || editingGuard()) return;
@@ -808,7 +871,7 @@ const PTD_BASE = (() => {
   const i = p.indexOf("/ptd");
   return i >= 0 ? p.slice(0, i) + "/ptd" : "/ptd";
 })();
-const VIEWS_URL = ["dash", "reports", "fill", "payroll", "staff", "logs", "cadets", "builder", "users", "academy", "academy_form", "rbac", "prefixes"];
+const VIEWS_URL = ["dash", "reports", "fill", "payroll", "staff", "roster", "logs", "cadets", "builder", "users", "academy", "academy_form", "rbac", "prefixes"];
 
 function viewFromUrl() {
   const p = String(location.pathname || "");
@@ -888,6 +951,8 @@ function navGroups() {
     {
       id: "g-dept", label: "Отдел и логи", icon: "staff",
       items: [
+        // «Состав отдела» — открыт всем вошедшим (от Student of PTD, ур. 1)
+        { id: "roster", label: "Состав отдела", icon: "users" },
         { id: "staff", label: "Состав PTD", icon: "staff" },
         can("can_view_logs") ? { id: "logs", label: "Логи LSPD", icon: "logs" } : null,
       ],
@@ -1047,6 +1112,7 @@ function renderView() {
     if (S.view === "fill")     { v.innerHTML = viewFill(); bindFill(); }
     if (S.view === "payroll")  { v.innerHTML = viewPayroll(); bindPayroll(); }
     if (S.view === "cadets")   v.innerHTML = viewCadets();
+    if (S.view === "roster")   { v.innerHTML = viewRoster(); bindRoster(); }
     if (S.view === "staff")    { v.innerHTML = viewPtd(); bindPtd(); }
     if (S.view === "logs")     { v.innerHTML = viewLogs(); bindLogs(); }
     if (S.view === "builder")  { v.innerHTML = viewBuilder(); bindBuilder(); }
@@ -1804,6 +1870,285 @@ function viewCadets() {
       <tbody>${rows}</tbody></table>` : `<div class="empty">Пока нет отчётов по кадетам 🎓</div>`}
   </div>
   <div class="glass card hint">Список обновляется автоматически: <span style="color:var(--ok)">✔</span> — экзамен сдан (отчёт одобрен), <span style="color:#fbbf24">⏳</span> — отчёт на рассмотрении, <span style="color:var(--bad)">✖</span> — отклонён, «—» — ещё не сдавал. «Готов к повышению» — сданы все типы экзаменов.</div>`;
+}
+
+/* ============================================================
+   «Состав отдела» — открытый справочник сотрудников PTD
+   ============================================================
+   Доступен ВСЕМ вошедшим: от Student of PTD (ур. 1) и выше.
+   Данные приходят ТОЛЬКО из серверной операции `roster`:
+   id · nickname · role · created_at — ни логинов для входа, ни
+   паролей/хэшей, ни служебных полей. Редактирование состава
+   остаётся в «Управление → Состав и доступы». */
+const ROSTER_TTL = 60 * 1000; // справочник меняется редко: 60 с свежести
+
+/* Табы-фильтры по ключевым должностям (уровни PTD) */
+const ROSTER_TABS = [
+  { id: "all",         label: "Все",               levels: null },
+  { id: "command",     label: "Руководство",       levels: [5, 6, 7] },
+  { id: "instructors", label: "Инструкторы",       levels: [3, 4] },
+  { id: "officers",    label: "Офицеры и кадеты",  levels: [1, 2] },
+];
+
+const rosterLevelOf = u => POSITIONS[u?.role]?.level || 0;
+/* Инициалы ника: «Loys_Surolev» → «LS» (тактический аватар без картинок) */
+const rosterInitials = nick => {
+  const parts = String(nick || "").replace(/_/g, " ").trim().split(/\s+/).filter(Boolean);
+  if (!parts.length) return "??";
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return (parts[0].charAt(0) + parts[1].charAt(0)).toUpperCase();
+};
+/* created_at приходит ISO-строкой; допускаем и число (мс) */
+const rosterTs = v => (typeof v === "number" ? v : (Date.parse(String(v || "")) || 0));
+const rosterDate = v => { const t = rosterTs(v); return t ? fmt(t) : "—"; };
+/* Акцент карточки = цвета префикса должности из «Дизайна префиксов» */
+const rosterAccent = role => {
+  const p = prefixOf(role) || {};
+  return { from: p.from || "#3B82F6", to: p.to || "#8B5CF6", color: p.color || "#EAF0FF" };
+};
+
+/* Бейдж должности: Developer — отдельный аккуратный технический, остальные —
+   настроенный префикс (цвет, градиент, иконка, свечение из role_prefixes) */
+const ROSTER_DEV_BADGE = `<span class="chip roster-dev" title="Системная роль"><svg viewBox="0 0 24 24" width="13" height="13"
+  fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+  <path d="m4 17 6-6-6-6"/><path d="M12 19h8"/></svg><span>Developer</span></span>`;
+
+function rosterBadge(u) {
+  const role = String(u?.role || "");
+  if (role === "developer") return ROSTER_DEV_BADGE;
+  if (!POSITIONS[role]) return `<span class="chip neutral">без должности</span>`;
+  return posBadge({ position: role });
+}
+
+/* Отфильтрованный и отсортированный список: строго по иерархии сверху вниз
+   (Curator, ур. 7 … Student, ур. 1; Developer — как системная роль вверху) */
+function rosterFiltered() {
+  const q = String(S.roster.q || "").trim().toLowerCase();
+  const tab = ROSTER_TABS.find(t => t.id === (S.roster.tab || "all")) || ROSTER_TABS[0];
+  return (Array.isArray(S.roster.users) ? S.roster.users : [])
+    .filter(u => !q || String(u.nickname || "").toLowerCase().includes(q))
+    .filter(u => !tab.levels || tab.levels.includes(rosterLevelOf(u)))
+    .sort((a, b) => {
+      const la = rosterLevelOf(a), lb = rosterLevelOf(b);
+      if (la !== lb) return lb - la;
+      return String(a.nickname || "").localeCompare(String(b.nickname || ""), "ru");
+    });
+}
+
+/* Компактная панель статистики: всего + разбивка по ключевым должностям */
+function rosterStatsHtml() {
+  const all = Array.isArray(S.roster.users) ? S.roster.users : [];
+  const count = levels => all.filter(u => levels.includes(rosterLevelOf(u))).length;
+  const bones = [
+    { b: all.length,         label: "Всего сотрудников", ico: "users",   cls: "is-total" },
+    { b: count([7, 6, 5]),   label: "Руководство",       ico: "staff",   cls: "" },
+    { b: count([4, 3]),      label: "Инструкторы",       ico: "academy", cls: "" },
+    { b: count([2, 1]),      label: "Офицеры и кадеты",  ico: "cadets",  cls: "" },
+  ];
+  const dev = count([99]);
+  return bones.map(s => `<div class="glass roster-stat ${s.cls}">
+      <span class="roster-stat-ico">${navIcon(s.ico, "nav-ico")}</span>
+      <b>${s.b}</b>
+      <span class="roster-stat-label">${esc(s.label)}</span>
+    </div>`).join("") + (dev ? `<div class="glass roster-stat is-dev">
+      <span class="roster-stat-ico">${pfxIcon("terminal", "nav-ico")}</span>
+      <b>${dev}</b>
+      <span class="roster-stat-label">Developer</span>
+    </div>` : "");
+}
+
+/* Премиальная карточка сотрудника: тактический аватар, ник, префикс, дата */
+function rosterCardHtml(u) {
+  const acc = rosterAccent(u.role);
+  const dev = String(u.role || "") === "developer";
+  const me = u.id === myId();
+  const nick = String(u.nickname || "—");
+  return `<article class="roster-card${dev ? " is-dev" : ""}${me ? " is-me" : ""}"
+      style="--rc-from:${acc.from};--rc-to:${acc.to};--rc-ink:${acc.color}">
+    <div class="roster-card-top">
+      <span class="roster-avatar" aria-hidden="true">${esc(rosterInitials(nick))}</span>
+      <div class="roster-id">
+        <b class="roster-nick" title="${esc(nick)}">${esc(nick)}</b>
+        <span class="roster-date">В системе с ${esc(rosterDate(u.created_at))}</span>
+      </div>
+      ${me ? `<span class="roster-me" title="Это вы">вы</span>` : ""}
+    </div>
+    <div class="roster-card-foot">${rosterBadge(u)}</div>
+  </article>`;
+}
+
+/* Компактный табличный вид — для тех, кому удобнее списком */
+function rosterTableHtml(list) {
+  return `<div class="glass table-wrap cardify roster-table">
+    <table>
+      <thead><tr><th>Сотрудник</th><th>Должность</th><th>В системе с</th></tr></thead>
+      <tbody>${list.map(u => `<tr>
+        <td data-l="Сотрудник"><div class="roster-cell">
+          <span class="roster-avatar sm" aria-hidden="true">${esc(rosterInitials(u.nickname))}</span>
+          <b class="cell-nick">${esc(u.nickname || "—")}</b>
+        </div></td>
+        <td data-l="Должность">${rosterBadge(u)}</td>
+        <td data-l="В системе с" class="muted">${esc(rosterDate(u.created_at))}</td>
+      </tr>`).join("")}</tbody>
+    </table>
+  </div>`;
+}
+
+/* ---------- Раздел «Состав отдела»: вид, статистика, карточки ---------- */
+function viewRoster() {
+  const mode = S.roster.mode === "table" ? "table" : "cards";
+  const tab = S.roster.tab || "all";
+  const tabs = ROSTER_TABS.map(t =>
+    `<button class="tab ${t.id === tab ? "active" : ""}" data-roster-tab="${t.id}" role="tab"
+       aria-selected="${t.id === tab ? "true" : "false"}">${esc(t.label)}</button>`).join("");
+  return `
+  <div class="page-head">
+    <div class="roster-head">
+      <h2 class="grad-text">Состав отдела</h2>
+      <span class="hint">Справочник сотрудников PTD · просмотр открыт всему отделу, изменение должностей — в «Управление → Состав и доступы»</span>
+    </div>
+    <div class="fb-toolbar">
+      <div class="roster-mode" role="group" aria-label="Вид списка">
+        <button type="button" class="roster-mode-btn ${mode === "cards" ? "active" : ""}" data-roster-mode="cards"
+          aria-pressed="${mode === "cards" ? "true" : "false"}" title="Карточки">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.75"
+               stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect width="7" height="7" x="3" y="3" rx="1"/><rect width="7" height="7" x="14" y="3" rx="1"/>
+            <rect width="7" height="7" x="14" y="14" rx="1"/><rect width="7" height="7" x="3" y="14" rx="1"/>
+          </svg><span>Карточки</span>
+        </button>
+        <button type="button" class="roster-mode-btn ${mode === "table" ? "active" : ""}" data-roster-mode="table"
+          aria-pressed="${mode === "table" ? "true" : "false"}" title="Таблица">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.75"
+               stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 3v18"/><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 9h18"/><path d="M3 15h18"/>
+          </svg><span>Таблица</span>
+        </button>
+      </div>
+      <button class="btn btn-ghost btn-sm" id="rosterRefresh" type="button" title="Обновить список">⟳ Обновить</button>
+    </div>
+  </div>
+  <div id="rosterStats" class="roster-stats" aria-live="polite"></div>
+  <div class="glass card roster-bar">
+    <label class="roster-search">
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8"
+           stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>
+      </svg>
+      <input id="rosterSearch" type="search" placeholder="Поиск по никнейму…" aria-label="Поиск по никнейму"
+             value="${esc(S.roster.q || "")}" autocomplete="off" spellcheck="false">
+    </label>
+    <div class="tabs roster-tabs" role="tablist">${tabs}</div>
+  </div>
+  <div id="rosterBody"></div>
+  <div class="glass card hint">Префиксы должностей и их цвета настраивает Developer в разделе «Дизайн префиксов» — здесь они показываются точно так же. Персональные данные (логины, пароли) в этом справочнике не отображаются.</div>`;
+}
+
+/* Перерисовка только данных раздела: поиск и фильтры остаются на месте */
+function renderRosterBody() {
+  const statsEl = document.getElementById("rosterStats");
+  const bodyEl = document.getElementById("rosterBody");
+  if (!statsEl || !bodyEl) return; // раздел уже закрыт
+  const loading = S.roster.status === "loading" && !(S.roster.users || []).length;
+  const refresh = document.getElementById("rosterRefresh");
+  if (refresh) {
+    refresh.disabled = loading;
+    refresh.textContent = loading ? "⏳ Загрузка…" : "⟳ Обновить";
+  }
+
+  if (S.roster.status === "error" && !(S.roster.users || []).length) {
+    statsEl.innerHTML = "";
+    bodyEl.innerHTML = `<div class="glass empty">⚠️ Не удалось загрузить состав отдела (${esc(S.roster.error || "нет соединения")}).<br>
+      Проверьте соединение и попробуйте снова.
+      <div style="margin-top:14px"><button class="btn btn-primary shine" id="rosterRetry" type="button">Повторить</button></div></div>`;
+    const retry = document.getElementById("rosterRetry");
+    if (retry) retry.onclick = () => loadRoster(true);
+    return;
+  }
+
+  statsEl.innerHTML = rosterStatsHtml();
+
+  if (loading) {
+    bodyEl.innerHTML = `<div class="roster-grid">${Array.from({ length: 6 }).map(() => `
+      <div class="glass roster-card skel-card" aria-hidden="true">
+        <div class="roster-card-top">
+          <span class="roster-avatar skel" style="border:none"></span>
+          <div class="roster-id"><span class="skel" style="width:70%"></span><span class="skel" style="width:48%"></span></div>
+        </div>
+        <div class="roster-card-foot"><span class="skel" style="width:56%"></span></div>
+      </div>`).join("")}</div>`;
+    return;
+  }
+
+  const list = rosterFiltered();
+  if (!list.length) {
+    const any = (S.roster.users || []).length;
+    bodyEl.innerHTML = `<div class="glass empty">${any
+      ? "Ничего не найдено — измените поиск или фильтр 🔍"
+      : "В базе пока нет сотрудников 👤"}</div>`;
+    return;
+  }
+
+  bodyEl.innerHTML = S.roster.mode === "table"
+    ? rosterTableHtml(list)
+    : `<div class="roster-grid">${list.map(rosterCardHtml).join("")}</div>`;
+}
+
+/* Загрузка справочника: ТОЛЬКО id · nickname · role · created_at (op=roster) */
+async function loadRoster(force = false) {
+  if (!S.inApp) return;
+  if (!force && S.roster.status === "ready" && Date.now() - S.roster.loadedAt < ROSTER_TTL) return;
+  S.roster.status = "loading";
+  S.roster.error = null;
+  renderRosterBody();
+  try {
+    const res = await dbCall({ op: "roster" }, { timeout: 10000, retries: 1 });
+    S.roster.users = (Array.isArray(res?.users) ? res.users : [])
+      .filter(u => u && u.id && u.nickname)
+      .map(u => ({ id: String(u.id), nickname: String(u.nickname), role: String(u.role || ""), created_at: u.created_at || "" }));
+    S.roster.loadedAt = Date.now();
+    S.roster.status = "ready";
+  } catch (ex) {
+    /* auth-ошибки разбирает общий guardSession, здесь — только состояние раздела */
+    console.error("Состав отдела:", ex?.code || ex?.message || ex);
+    S.roster.status = "error";
+    S.roster.error = ex?.message || "нет соединения";
+    guardSession(ex);
+  }
+  renderRosterBody();
+}
+
+/* Обработчики раздела: поиск, табы должностей, переключатель «Карточки / Таблица» */
+function bindRoster() {
+  const search = document.getElementById("rosterSearch");
+  if (search) search.oninput = e => { S.roster.q = e.target.value; renderRosterBody(); };
+
+  document.querySelectorAll("[data-roster-tab]").forEach(b => b.onclick = () => {
+    S.roster.tab = b.dataset.rosterTab;
+    document.querySelectorAll("[data-roster-tab]").forEach(x => {
+      const on = x === b;
+      x.classList.toggle("active", on);
+      x.setAttribute("aria-selected", on ? "true" : "false");
+    });
+    renderRosterBody();
+  });
+
+  document.querySelectorAll("[data-roster-mode]").forEach(b => b.onclick = () => {
+    S.roster.mode = b.dataset.rosterMode === "table" ? "table" : "cards";
+    document.querySelectorAll("[data-roster-mode]").forEach(x => {
+      const on = x === b;
+      x.classList.toggle("active", on);
+      x.setAttribute("aria-pressed", on ? "true" : "false");
+    });
+    renderRosterBody();
+  });
+
+  const refresh = document.getElementById("rosterRefresh");
+  if (refresh) refresh.onclick = () => loadRoster(true);
+
+  // Первый вход в раздел или истёк кэш — запрашиваем сервер; иначе рисуем из состояния
+  if (S.roster.status === "idle" || Date.now() - S.roster.loadedAt > ROSTER_TTL) loadRoster();
+  else renderRosterBody();
 }
 
 /* ---------- Состав PTD (Google Таблица) ---------- */
@@ -2699,8 +3044,15 @@ function prefixPreviewHtml() {
   <div class="pfx-preview">
     <span class="pfx-preview-label">Шапка профиля (справа вверху)</span>
     <div class="pfx-preview-row pfx-preview-head">
-      <b>${esc(nick)}</b><span class="user-sep" aria-hidden="true">·</span>${prefixBadge(pfxSel, cur)}
-      <span class="avatar">${esc(nick.trim().charAt(0).toUpperCase())}</span>
+      <span class="user-pill preview">
+        <span class="user-pill-btn">
+          <span class="user-avatar" style="--ua-from:${cur.from};--ua-to:${cur.to};--ua-ink:${cur.color}">${esc(userInitials(nick))}</span>
+          <span class="user-pill-text">
+            <b>${esc(nick)}</b>
+            <span class="user-pill-role">${prefixBadge(pfxSel, cur)}</span>
+          </span>
+        </span>
+      </span>
     </div>
     <span class="pfx-preview-label">Таблица «Состав и доступы»</span>
     <div class="pfx-preview-table">
@@ -2901,6 +3253,7 @@ function openDeduct(userId) {
 /* ---------- Инициализация ---------- */
 initSparkles();
 initAuth();
+bindUserPill(); // капсула профиля в шапке: клик, клик вне, Escape
 // Мобильная навигация: бургер и закрытие по клику на затемнение
 document.getElementById("btnBurger").onclick = toggleMobileNav;
 document.getElementById("drawerOverlay").onclick = closeMobileNav;
