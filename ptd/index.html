@@ -59,21 +59,40 @@
       <!-- Навигация: 5 групп в одну строку (рендерит app.js → renderNav) -->
       <nav class="nav-main" id="navTabs" aria-label="Разделы LSPD OS"></nav>
 
-      <div class="user-chip">
-        <div class="user-meta">
-          <b id="uiUserName"></b>
-          <span class="user-sep" aria-hidden="true">·</span>
-          <span id="uiUserRole"></span>
-        </div>
-        <div class="avatar" id="uiUserAvatar"></div>
-        <button class="btn btn-ghost btn-icon" id="btnLogout" title="Выйти" aria-label="Выйти">
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75"
-               stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/>
-            <polyline points="16 17 21 12 16 7"/>
-            <line x1="21" x2="9" y1="12" y2="12"/>
+      <!-- Капсула профиля: аватар-инициалы + ник и мини-бейдж должности.
+           Выход из системы — внутри выпадающего меню (кнопка #btnLogout). -->
+      <div class="user-pill" id="userPill">
+        <button class="user-pill-btn" id="userPillBtn" type="button"
+                aria-haspopup="menu" aria-expanded="false" aria-controls="userMenu"
+                title="Профиль и выход из системы">
+          <span class="user-avatar" id="uiUserAvatar" aria-hidden="true"></span>
+          <span class="user-pill-text">
+            <b id="uiUserName"></b>
+            <span class="user-pill-role" id="uiUserRole"></span>
+          </span>
+          <svg class="user-pill-chev" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor"
+               stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="m6 9 6 6 6-6"/>
           </svg>
         </button>
+
+        <div class="user-menu" id="userMenu" role="menu" aria-label="Профиль сотрудника">
+          <div class="user-menu-head">
+            <b id="uiMenuNick"></b>
+            <span class="user-menu-role" id="uiMenuRole"></span>
+            <span class="user-menu-level" id="uiMenuLevel"></span>
+          </div>
+          <div class="user-menu-sep" aria-hidden="true"></div>
+          <button class="user-menu-item danger" id="btnLogout" type="button" role="menuitem">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75"
+                 stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/>
+              <polyline points="16 17 21 12 16 7"/>
+              <line x1="21" x2="9" y1="12" y2="12"/>
+            </svg>
+            <span>Выйти из системы</span>
+          </button>
+        </div>
       </div>
 
       <button class="btn btn-ghost btn-icon" id="btnBurger" title="Меню" aria-label="Открыть меню" aria-expanded="false">
