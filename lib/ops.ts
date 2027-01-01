@@ -1,0 +1,1058 @@
+/**
+ * ============================================================
+ *  LSPD Center — бизнес-операции API (сервер)
+ * ============================================================
+ *  Все операции выполняются на сервере и работают с PostgreSQL
+ *  через lib/store.ts. Клиент получает только результат.
+ *
+ *  Сессия: HMAC-токен на 30 дней (lib/security.ts). Ошибка базы
+ *  никогда не превращается в «Сессия истекла»: клиенту уходит
+ *  unavailable (502), и он повторяет запрос.
+ * ============================================================
+ */
+import {
+  allLegacyPerms,
+  canPerm,
+  defaultMatrix,
+  isDev,
+  LEGACY_PERM_KEYS,
+  legacyPerm,
+  levelOf,
+  normalizeMatrix,
+  permsMeta,
+  permSet,
+  positionOf,
+  positionsMeta,
+  POSITIONS,
+  type Matrix,
+} from "./rbac";
+import { applicationCode, hashPassword, isUuid, readSessionToken, sha256Hex, signSession, verifyPassword } from "./security";
+import {
+  deleteReport,
+  deleteUser,
+  findApplicationByNick,
+  findUserByLogin,
+  getApplication,
+  getBalance,
+  getReport,
+  getSetting,
+  getUserById,
+  insertApplication,
+  insertHistory,
+  insertReport,
+  insertUser,
+  mergeSetting,
+  putSetting,
+  rateLimitLeft,
+  selectApplications,
+  selectApplicationsByNick,
+  selectBalances,
+  selectHistory,
+  selectReports,
+  selectRolePermissions,
+  selectUsers,
+  setBalance,
+  touchRateLimit,
+  updateApplication,
+  updateReport,
+  updateUser,
+  upsertRolePermissions,
+  normLogin,
+} from "./store";
+import {
+  APP_KINDS,
+  captchaQuestion,
+  checkCaptcha,
+  kindOf,
+  loadForm,
+  loadForms,
+  loadReportForm,
+  NICK_RE,
+  otherKindOf,
+  REPORT_FORM_KEY,
+  saveForm,
+  setFormOpen,
+  validateAnswers,
+} from "./forms";
+import { isLogin, isNick, nickKey, normLoginIn, normNick, readableName } from "./text";
+import {
+  applicationView,
+  balanceView,
+  historyView,
+  profileView,
+  publicUser,
+  reportView,
+  STATUS_RU,
+} from "./view";
+import type { ApplicationRow, ReportRow, UserRow } from "./types";
+
+export interface Session {
+  userId: string;
+  profile: UserRow | null;
+  matrix: Matrix;
+  token: string;
+}
+
+export interface OpContext {
+  ip: string;
+}
+
+export interface OpResult {
+  ok: boolean;
+  data?: any;
+  code?: string;
+  message?: string;
+  status?: number;
+  /** обновлённый токен сессии (кладётся в ответ верхним уровнем) */
+  session?: string;
+}
+
+type OpFn = (session: Session, body: any, ctx?: OpContext) => Promise<OpResult>;
+
+export const ok = (data: any, session?: string): OpResult => ({ ok: true, data, session });
+export const fail = (code: string, message: string, status = 400): OpResult => ({
+  ok: false,
+  code,
+  message,
+  status,
+});
+export const deny = (message = "Недостаточно прав для этого действия."): OpResult =>
+  fail("permission-denied", message, 403);
+
+/* --------------------- Матрица прав (кэш 15 с) --------------------- */
+
+let matrixCache: { at: number; value: Matrix } | null = null;
+const MATRIX_TTL_MS = 15_000;
+
+export async function loadMatrix(force = false): Promise<Matrix> {
+  if (!force && matrixCache && Date.now() - matrixCache.at < MATRIX_TTL_MS) return matrixCache.value;
+  const raw = await selectRolePermissions().catch(() => ({}));
+  const value = normalizeMatrix(raw);
+  matrixCache = { at: Date.now(), value };
+  return value;
+}
+
+export const invalidateMatrix = (): void => {
+  matrixCache = null;
+};
+
+/* ---------------------------- Сессия ---------------------------- */
+
+/** Проверка токена + загрузка профиля и матрицы прав. */
+export async function resolveSession(token: string): Promise<Session> {
+  const payload = readSessionToken(token);
+  if (!payload) return { userId: "", profile: null, matrix: await loadMatrix(), token: "" };
+  const profile = await getUserById(payload.uid);
+  const matrix = await loadMatrix();
+  return { userId: profile?.id || payload.uid, profile, matrix, token: String(token || "") };
+}
+
+/** Профиль + свежий токен (скользящее продление срока). */
+const withSession = (user: UserRow, matrix: Matrix): any => ({
+  ...profileView(user, matrix),
+  session: signSession(user),
+});
+
+const myNick = (se: Session): string => readableName(se.profile?.nickname || "");
+const needProfile = (se: Session): OpResult | null =>
+  se.profile ? null : fail("unauthenticated", "Сессия не найдена. Войдите заново.", 401);
+
+/* ----------------------------- Вход ----------------------------- */
+
+const WRONG_CREDS = "Неверный логин или пароль.";
+
+export const opLogin: OpFn = async (_se, body) => {
+  const login = String(body?.login || "").trim();
+  const pass = String(body?.pass ?? "");
+  if (!login || !pass) return fail("WRONG_CREDS", WRONG_CREDS);
+
+  // Войти можно по логину или игровому никнейму
+  const user = await findUserByLogin(login);
+  if (!user) return fail("WRONG_CREDS", WRONG_CREDS);
+
+  // Мобильные клавиатуры добавляют пробел — проверяем и «как есть», и trim
+  let valid = false;
+  for (const candidate of [pass, pass.trim()]) {
+    if (candidate && (await verifyPassword(user.password, candidate))) {
+      valid = true;
+      break;
+    }
+  }
+  if (!valid) return fail("WRONG_CREDS", WRONG_CREDS);
+
+  const matrix = await loadMatrix();
+  return ok(withSession(user, matrix));
+};
+
+/** Проверка/продление сессии (аналог /api/auth/me). */
+export const opSessionCheck: OpFn = async (se, body) => {
+  const token = String(body?.session || se.token || "").trim();
+  const payload = readSessionToken(token);
+  if (!payload) return fail("unauthenticated", "Сессия недействительна. Войдите заново.", 401);
+
+  const profile = se.profile && se.profile.id === payload.uid ? se.profile : await getUserById(payload.uid);
+  if (!profile) return fail("unauthenticated", "Аккаунт не найден. Войдите заново.", 401);
+
+  const matrix = await loadMatrix();
+  return ok(withSession(profile, matrix));
+};
+
+export const opLogout: OpFn = async () => ok(true);
+
+/** Первичная инициализация: единственный аккаунт разработчика в пустой базе. */
+export const opRegisterDev: OpFn = async (_se, body) => {
+  const users = await selectUsers();
+  if (users.length) return fail("permission-denied", "Инициализация уже выполнена — база не пуста.", 403);
+
+  const nickname = normNick(body?.nickname || body?.name);
+  const login = normLoginIn(body?.login);
+  const pass = String(body?.pass ?? body?.password ?? "").trim();
+  if (!isNick(nickname)) {
+    return fail("invalid-argument", "Игровой никнейм — формат «Имя_Фамилия» (например Loys_Surolev).");
+  }
+  if (!isLogin(login)) return fail("invalid-argument", "Логин: 3–32 символа — латиница, цифры и . _ -");
+  if (pass.length < 6) return fail("invalid-argument", "Пароль минимум 6 символов.");
+
+  const password = await hashPassword(pass);
+  const user = await insertUser({
+    nickname,
+    login,
+    password,
+    role: "developer",
+    legacyPermissions: allLegacyPerms(),
+  });
+
+  await putSetting("setup", { initialized: true, developer: user.id, initializedAt: Date.now() }).catch(() => {});
+  const existing = await selectRolePermissions().catch(() => ({}));
+  if (!Object.keys(existing).length) {
+    await upsertRolePermissions(defaultMatrix()).catch(() => {});
+    invalidateMatrix();
+  }
+  const matrix = await loadMatrix(true);
+  return ok(withSession(user, matrix));
+};
+
+export const opSetupStatus: OpFn = async () => {
+  const users = await selectUsers().catch(() => []);
+  const marker = await getSetting<any>("setup").catch(() => null);
+  return ok({
+    done: users.length > 0,
+    canBootstrap: users.length === 0,
+    initialized: Boolean(marker?.initialized),
+  });
+};
+
+/* --------------------- Отчёты инструкторов --------------------- */
+
+/**
+ * Отчёты по правам сессии:
+ *   can_view_all_reports → все отчёты отдела;
+ *   иначе can_view_own_reports → только свои (фильтр по author_id).
+ */
+async function reportsForSession(se: Session, body: any): Promise<OpResult> {
+  const viewAll = canPerm(se.profile, "can_view_all_reports", se.matrix);
+  const canOwn = canPerm(se.profile, "can_view_own_reports", se.matrix);
+  if (!viewAll && !canOwn) return deny("Нет права просмотра отчётов.");
+
+  const rows = viewAll
+    ? await selectReports({ limit: 500 })
+    : await selectReports({ authorId: se.userId, limit: 500 });
+
+  let list = rows.map(reportView);
+  for (const filter of Array.isArray(body?.where) ? body.where : []) {
+    const field = String(filter?.field || "");
+    if (!field) continue;
+    list = list.filter((row) => String(row[field] ?? "") === String(filter?.value ?? ""));
+  }
+  const sortField = String(body?.sort?.field || "");
+  if (sortField) {
+    const desc = Boolean(body?.sort?.desc);
+    list.sort((a, b) => (desc ? (b[sortField] || 0) - (a[sortField] || 0) : (a[sortField] || 0) - (b[sortField] || 0)));
+  }
+  if (body?.limit) list = list.slice(0, Math.max(0, Number(body.limit) || list.length));
+  return ok(list);
+}
+
+/** Список коллекции (совместимость с прежним клиентом). */
+export const opList: OpFn = async (se, body) => {
+  const blocked = needProfile(se);
+  if (blocked) return blocked;
+  const col = String(body?.col || "");
+
+  switch (col) {
+    case "users":
+      return ok((await selectUsers()).map(publicUser));
+    case "reports":
+      return reportsForSession(se, body);
+    case "balances": {
+      const rows = (await selectBalances()).map(balanceView);
+      // Чужие балансы видит только руководство с правом manage_balance
+      return ok(legacyPerm(se.profile, "manage_balance") ? rows : rows.filter((row) => row.id === se.userId));
+    }
+    case "history": {
+      const rows = (await selectHistory(200)).map(historyView);
+      return ok(legacyPerm(se.profile, "manage_balance") ? rows : rows.filter((row) => row.userId === se.userId));
+    }
+    case "form":
+      return ok(await loadReportForm());
+    case "payouts":
+      return ok((await getSetting<any>("payouts")) || { values: {} });
+    case "integrations":
+      return ok((await getSetting<any>("integrations")) || {});
+    default:
+      return fail("invalid-argument", "Коллекция недоступна: " + col);
+  }
+};
+
+/** Один документ/запись по идентификатору. */
+export const opGet: OpFn = async (se, body) => {
+  const blocked = needProfile(se);
+  if (blocked) return blocked;
+  const col = String(body?.col || "");
+  const id = String(body?.id || "");
+
+  if (col === "users") return ok(publicUser(await getUserById(id)));
+  if (col === "reports") {
+    const report = await getReport(id);
+    if (!report) return ok(null);
+    const viewAll = canPerm(se.profile, "can_view_all_reports", se.matrix);
+    const canOwn = canPerm(se.profile, "can_view_own_reports", se.matrix);
+    const mine = report.author_id && report.author_id === se.userId;
+    if (!viewAll && !(canOwn && mine)) return deny();
+    return ok(reportView(report));
+  }
+  if (col === "form") return ok(await loadReportForm());
+  if (col === "payouts") return ok((await getSetting<any>("payouts")) || { values: {} });
+  if (col === "integrations") return ok((await getSetting<any>("integrations")) || {});
+  return fail("invalid-argument", "Коллекция недоступна: " + col);
+};
+
+/* --------------------- Изменение отчёта --------------------- */
+
+async function updateReportChecked(se: Session, current: ReportRow, data: any): Promise<OpResult> {
+  const viewAll = canPerm(se.profile, "can_view_all_reports", se.matrix);
+  const mine = current.author_id && current.author_id === se.userId;
+  if (mine && !viewAll) return deny("Инструктор не может изменять свой отчёт.");
+
+  const canEdit = legacyPerm(se.profile, "edit_reports");
+  const canReview = canPerm(se.profile, "can_review_reports", se.matrix);
+  if (!canEdit && !canReview) return deny("Недостаточно прав для изменения отчёта.");
+  if (!canEdit && current.status !== "pending") return deny("Одобрять можно только отчёты «на рассмотрении».");
+
+  const content: Record<string, any> = { ...(current.content || {}) };
+  if (data?.answers && typeof data.answers === "object") content.answers = data.answers;
+  if (Array.isArray(data?.formSnapshot)) content.formSnapshot = data.formSnapshot;
+  await updateReport(current.id, { content });
+  return ok(true);
+}
+
+/** Единая точка создания отчёта (op=set и op=add). */
+async function createReportForSession(se: Session, data: any): Promise<OpResult> {
+  const p = se.profile as UserRow;
+  if (!canPerm(p, "can_submit_reports", se.matrix)) return deny("Нет права сдавать отчёты.");
+  const authorId = String(data?.instructorId || data?.authorId || data?.userId || se.userId);
+  if (authorId !== se.userId) return deny("Отчёт можно отправить только от своего имени.");
+  const created = await insertReport({
+    authorId,
+    authorNickname: myNick(se),
+    type: String(data?.type || "exam"),
+    content: {
+      answers: data?.answers && typeof data.answers === "object" ? data.answers : {},
+      formSnapshot: Array.isArray(data?.formSnapshot) ? data.formSnapshot : [],
+    },
+  });
+  return ok({ id: created.id });
+}
+
+/* ------------------------- Создание/запись ------------------------- */
+
+export const opSet: OpFn = async (se, body) => {
+  const blocked = needProfile(se);
+  if (blocked) return blocked;
+  const col = String(body?.col || "");
+  const id = String(body?.id || "");
+  const data = body?.data && typeof body.data === "object" ? body.data : {};
+  const p = se.profile as UserRow;
+
+  if (col === "users") {
+    const exists = id ? await getUserById(id) : null;
+    if (!exists) {
+      return opStaffCreate(se, {
+        nickname: data.nickname || data.name,
+        login: data.login || data.email,
+        password: data.password ?? data.pass,
+        role: data.position || data.role,
+        perms: data.perms,
+      });
+    }
+    if (!isDev(p)) return deny("Изменять аккаунты может только разработчик.");
+    return opStaffUpdate(se, {
+      id,
+      nickname: data.nickname,
+      login: data.login,
+      password: data.password,
+      role: data.position || data.role,
+    });
+  }
+
+  if (col === "form") {
+    if (!legacyPerm(p, "build_forms") && !canPerm(p, "can_edit_academy_form", se.matrix)) {
+      return deny("Нет доступа к конструктору форм.");
+    }
+    return ok(await mergeSetting(REPORT_FORM_KEY, data));
+  }
+
+  if (col === "payouts") {
+    if (!legacyPerm(p, "set_payouts")) return deny("Нет доступа к настройке выплат.");
+    return ok(await mergeSetting("payouts", data));
+  }
+
+  if (col === "integrations") {
+    if (!isDev(p)) return deny("Только разработчик.");
+    return ok(await mergeSetting("integrations", data));
+  }
+
+  if (col === "balances") {
+    if (!legacyPerm(p, "manage_balance")) return deny("Нет доступа к балансам.");
+    await setBalance(String(data.userId || id), Number(data.amount) || 0);
+    return ok(true);
+  }
+
+  if (col === "history") {
+    if (!legacyPerm(p, "manage_balance")) return deny("Нет доступа к журналу.");
+    await insertHistory({
+      userId: String(data.userId || ""),
+      userName: String(data.userName || ""),
+      amount: Number(data.amount) || 0,
+      type: String(data.type || "manual"),
+      reason: String(data.reason || ""),
+      by: myNick(se),
+    });
+    return ok(true);
+  }
+
+  if (col === "reports") {
+    const current = id ? await getReport(id) : null;
+    if (current) return updateReportChecked(se, current, data);
+    return createReportForSession(se, data);
+  }
+
+  return deny();
+};
+
+/** Добавление записи (отчёт / журнал операций). */
+export const opAdd: OpFn = async (se, body) => {
+  const blocked = needProfile(se);
+  if (blocked) return blocked;
+  const col = String(body?.col || "");
+  const data = body?.data && typeof body.data === "object" ? body.data : {};
+  const p = se.profile as UserRow;
+
+  if (col === "reports") return createReportForSession(se, data);
+
+  if (col === "history") {
+    if (!legacyPerm(p, "manage_balance")) return deny("Нет доступа к журналу.");
+    await insertHistory({
+      userId: String(data.userId || ""),
+      userName: String(data.userName || ""),
+      amount: Number(data.amount) || 0,
+      type: String(data.type || "manual"),
+      reason: String(data.reason || ""),
+      by: myNick(se),
+    });
+    return ok(true);
+  }
+
+  return deny("Добавление в эту коллекцию выполняется через op=set.");
+};
+
+/** Обновление записи. */
+export const opUpdate: OpFn = async (se, body) => {
+  const blocked = needProfile(se);
+  if (blocked) return blocked;
+  const col = String(body?.col || "");
+  const id = String(body?.id || "");
+  const data = body?.data && typeof body.data === "object" ? body.data : {};
+
+  if (col === "reports") {
+    const current = await getReport(id);
+    if (!current) return fail("not-found", "Отчёт не найден.", 404);
+    return updateReportChecked(se, current, data);
+  }
+  return opSet(se, body);
+};
+
+/** Удаление (сотрудник / отчёт). */
+export const opDelete: OpFn = async (se, body) => {
+  const blocked = needProfile(se);
+  if (blocked) return blocked;
+  const col = String(body?.col || "");
+  const id = String(body?.id || "");
+  const p = se.profile as UserRow;
+
+  if (col === "users") {
+    const target = await getUserById(id);
+    if (!target) return fail("not-found", "Аккаунт не найден.", 404);
+    if (positionOf(target) === "developer") return deny("Нельзя удалить аккаунт разработчика.");
+    if (id === se.userId) return deny("Нельзя удалить свой аккаунт.");
+    const mayManage = isDev(p) || (canPerm(p, "can_manage_staff", se.matrix) && levelOf(target) < levelOf(p));
+    if (!mayManage) return deny("Недостаточно прав: можно удалять только сотрудников ниже своей должности.");
+    await deleteUser(id);
+    return ok(true);
+  }
+
+  if (col === "reports") {
+    const current = await getReport(id);
+    if (!current) return fail("not-found", "Отчёт не найден.", 404);
+    if (!isDev(p)) return deny("Удалять отчёты может только разработчик.");
+    await deleteReport(id);
+    return ok(true);
+  }
+
+  return deny();
+};
+
+/**
+ * Единый снимок кабинета одним запросом (анти-«слишком много запросов»):
+ * users / balances / history / reports / form / payouts / integrations / academy.
+ */
+export const opSync: OpFn = async (se) => {
+  const blocked = needProfile(se);
+  if (blocked) return blocked;
+
+  const [users, balances, history, reports, form, payouts, integrations] = await Promise.all([
+    selectUsers().then((rows) => rows.map(publicUser)).catch(() => []),
+    selectBalances().then((rows) => rows.map(balanceView)).catch(() => []),
+    selectHistory(200).then((rows) => rows.map(historyView)).catch(() => []),
+    reportsForSession(se, { sort: { field: "submittedAt", desc: true } })
+      .then((result) => (result.ok ? result.data : []))
+      .catch(() => []),
+    loadReportForm().catch(() => null),
+    getSetting<any>("payouts").catch(() => null),
+    getSetting<any>("integrations").catch(() => null),
+  ]);
+
+  const manageMoney = legacyPerm(se.profile, "manage_balance");
+  const out: Record<string, any> = {
+    users,
+    // Свои баланс и журнал доступны всем, чужие — только руководству
+    balances: manageMoney ? balances : balances.filter((row: any) => row.id === se.userId),
+    history: manageMoney ? history : history.filter((row: any) => row.userId === se.userId),
+    reports,
+    form,
+    payouts: payouts || { values: {} },
+    integrations: integrations || {},
+  };
+
+  if (canPerm(se.profile, "can_view_academy_apps", se.matrix)) {
+    const list = await selectApplications(undefined, 500).catch(() => []);
+    out.academy = list.map(applicationView);
+  }
+  return ok(out);
+};
+
+/* -------------------------- Состав PTD -------------------------- */
+
+/** Создание сотрудника: nickname, login, password, role (строгие поля). */
+export const opStaffCreate: OpFn = async (se, body) => {
+  const blocked = needProfile(se);
+  if (blocked) return blocked;
+  const p = se.profile as UserRow;
+
+  const role = String(body?.role || body?.position || "student");
+  const nickname = normNick(body?.nickname || body?.name);
+  const login = normLoginIn(body?.login || body?.email);
+  const password = String(body?.password ?? body?.pass ?? "");
+
+  if (!isNick(nickname)) {
+    return fail("invalid-argument", "Игровой никнейм — формат «Имя_Фамилия» (например Loys_Surolev).");
+  }
+  if (!isLogin(login)) return fail("invalid-argument", "Логин: 3–32 символа — латиница, цифры и . _ -");
+  if (password.length < 6) return fail("invalid-argument", "Пароль минимум 6 символов.");
+  if (!POSITIONS[role]) return fail("invalid-argument", "Выберите должность из списка PTD.");
+
+  if (!(isDev(p) || canPerm(p, "can_manage_staff", se.matrix))) {
+    return deny("Создавать аккаунты может руководство с правом «Управление составом» или Developer.");
+  }
+  if (role === "developer" && !isDev(p)) return deny("Создать разработчика может только разработчик.");
+  if (!isDev(p) && POSITIONS[role].level >= levelOf(p)) {
+    return deny("Создавать можно только сотрудников ниже своей должности.");
+  }
+
+  const users = await selectUsers();
+  if (users.some((user) => normLoginIn(user.login) === login)) {
+    return fail("already-exists", "Такой логин уже занят.");
+  }
+  if (users.some((user) => normNick(user.nickname).toLowerCase() === nickname.toLowerCase())) {
+    return fail("already-exists", "Такой игровой никнейм уже занят.");
+  }
+
+  const legacyPermissions =
+    isDev(p) && body?.perms && typeof body.perms === "object"
+      ? Object.fromEntries(LEGACY_PERM_KEYS.filter((key) => body.perms[key] === true).map((key) => [key, true]))
+      : {};
+
+  const created = await insertUser({
+    nickname,
+    login,
+    password: await hashPassword(password),
+    role,
+    legacyPermissions,
+  });
+  return ok({ user: publicUser(created) });
+};
+
+/** Изменение сотрудника: ник / логин / пароль / должность. */
+export const opStaffUpdate: OpFn = async (se, body) => {
+  const blocked = needProfile(se);
+  if (blocked) return blocked;
+  const p = se.profile as UserRow;
+
+  const id = String(body?.id || "");
+  if (!id) return fail("invalid-argument", "Не указан сотрудник.");
+  const target = await getUserById(id);
+  if (!target) return fail("not-found", "Сотрудник не найден.", 404);
+
+  const dev = isDev(p);
+  const mayManage = dev || (canPerm(p, "can_manage_staff", se.matrix) && levelOf(target) < levelOf(p));
+  if (!mayManage) return deny("Недостаточно прав для изменения этого сотрудника.");
+  if (positionOf(target) === "developer" && !dev) return deny("Нельзя изменить аккаунт разработчика.");
+
+  const patch: Record<string, any> = {};
+  const needList = body?.nickname !== undefined || body?.login !== undefined;
+  const users = needList ? await selectUsers() : [];
+
+  if (body?.nickname !== undefined) {
+    const nickname = normNick(body.nickname);
+    if (!isNick(nickname)) return fail("invalid-argument", "Игровой никнейм — формат «Имя_Фамилия».");
+    if (users.some((user) => user.id !== id && normNick(user.nickname).toLowerCase() === nickname.toLowerCase())) {
+      return fail("already-exists", "Такой игровой никнейм уже занят.");
+    }
+    patch.nickname = nickname;
+  }
+
+  if (body?.login !== undefined) {
+    const login = normLoginIn(body.login);
+    if (!isLogin(login)) return fail("invalid-argument", "Логин: 3–32 символа (латиница, цифры, . _ -).");
+    if (users.some((user) => user.id !== id && normLoginIn(user.login) === login)) {
+      return fail("already-exists", "Такой логин уже занят.");
+    }
+    patch.login = login;
+  }
+
+  if (body?.password) {
+    if (String(body.password).length < 6) return fail("invalid-argument", "Пароль минимум 6 символов.");
+    patch.password = await hashPassword(String(body.password));
+  }
+
+  if (body?.role !== undefined || body?.position !== undefined) {
+    const role = String(body.role || body.position);
+    if (!POSITIONS[role]) return fail("invalid-argument", "Неизвестная должность.");
+    if (id === se.userId) return deny("Нельзя изменить собственную должность — попросите руководство или Developer.");
+    if (role === "developer" && !dev) return deny("Назначить разработчика может только разработчик.");
+    if (!dev && POSITIONS[role].level >= levelOf(p)) return deny("Нельзя назначить должность не ниже своей.");
+    patch.role = role;
+  }
+
+  if (!Object.keys(patch).length) return fail("invalid-argument", "Нет изменений для сохранения.");
+  const fresh = await updateUser(id, patch);
+  return ok({ user: publicUser(fresh || { ...target, ...patch }) });
+};
+
+/** Назначение/смена должности (обёртка над staffUpdate). */
+export const opAssignPosition: OpFn = async (se, body) => {
+  const position = String(body?.role || body?.position || "");
+  if (!POSITIONS[position]) return fail("invalid-argument", "Неизвестная должность.");
+  const id = String(body?.id || "");
+  if (!id) return fail("invalid-argument", "Не указан сотрудник.");
+  const result = await opStaffUpdate(se, { id, role: position });
+  if (!result.ok) return result;
+  return ok({ id, position, rank: POSITIONS[position].title, user: result.data?.user || null });
+};
+
+/* ------------------------ Отчёты: проверка ------------------------ */
+
+/** Одобрение/отклонение отчёта + начисление выплаты на баланс. */
+export const opReview: OpFn = async (se, body) => {
+  const blocked = needProfile(se);
+  if (blocked) return blocked;
+  const p = se.profile as UserRow;
+  if (!canPerm(p, "can_review_reports", se.matrix)) return deny("Нет права одобрять отчёты.");
+
+  const report = await getReport(String(body?.id || ""));
+  if (!report) return fail("not-found", "Отчёт не найден.", 404);
+  if (report.author_id === se.userId && !canPerm(p, "can_view_all_reports", se.matrix)) {
+    return deny("Нельзя проверять собственный отчёт.");
+  }
+  if (report.status !== "pending") return fail("failed-precondition", "Отчёт уже обработан.");
+
+  const approve = body?.approve === true;
+  const comment = String(body?.comment || "").slice(0, 1000);
+  const payout = approve ? Math.max(0, Math.floor(Number(body?.paid) || 0)) : 0;
+
+  await updateReport(report.id, {
+    status: approve ? "approved" : "rejected",
+    review_comment: comment,
+    reviewer_nickname: myNick(se),
+    reviewed_at: new Date().toISOString(),
+    payout,
+  });
+
+  if (approve && payout > 0 && report.author_id) {
+    const current = await getBalance(report.author_id).catch(() => 0);
+    await setBalance(report.author_id, current + payout).catch(() => {});
+    await insertHistory({
+      userId: report.author_id,
+      userName: report.author_nickname,
+      amount: payout,
+      type: "accrual",
+      reason: `Одобрен отчёт #${report.id.slice(0, 5).toUpperCase()}`,
+      by: myNick(se),
+    }).catch(() => {});
+  }
+  return ok(true);
+};
+
+/** Списание с баланса (право manage_balance / Developer). */
+export const opDeduct: OpFn = async (se, body) => {
+  const blocked = needProfile(se);
+  if (blocked) return blocked;
+  const p = se.profile as UserRow;
+  if (!legacyPerm(p, "manage_balance")) return deny("Нет права списывать с баланса.");
+
+  const userId = String(body?.userId || "");
+  if (!userId) return fail("invalid-argument", "Не указан сотрудник.");
+  const amount = Math.floor(Number(body?.amount) || 0);
+  if (amount <= 0) return fail("invalid-argument", "Сумма списания должна быть положительной.");
+
+  const current = await getBalance(userId);
+  await setBalance(userId, current - amount);
+  await insertHistory({
+    userId,
+    userName: String(body?.userName || ""),
+    amount: -amount,
+    type: "deduct",
+    reason: String(body?.reason || "").slice(0, 300),
+    by: myNick(se),
+  });
+  return ok(true);
+};
+
+/* ------------------------ Матрица прав ------------------------ */
+
+export const opRbacGet: OpFn = async (se) => {
+  const blocked = needProfile(se);
+  if (blocked) return blocked;
+  const matrix = normalizeMatrix(se.matrix);
+  return ok({
+    matrix,
+    positions: positionsMeta(),
+    perms: permsMeta(),
+    me: {
+      position: positionOf(se.profile),
+      level: levelOf(se.profile),
+      perms: [...permSet(se.profile, matrix)],
+    },
+  });
+};
+
+export const opRbacSave: OpFn = async (se, body) => {
+  const blocked = needProfile(se);
+  if (blocked) return blocked;
+  if (!isDev(se.profile)) return deny("Настраивать матрицу прав может только разработчик.");
+  const matrix = normalizeMatrix(body?.matrix);
+  await upsertRolePermissions(matrix);
+  invalidateMatrix();
+  return ok({ matrix });
+};
+
+/** Идемпотентная миграция: приводит роли к 7 должностям PTD + Developer. */
+export const opMigrateRbac: OpFn = async (se) => {
+  const blocked = needProfile(se);
+  if (blocked) return blocked;
+  if (!isDev(se.profile)) return deny("Миграцию может запускать только разработчик.");
+
+  const existing = await selectRolePermissions().catch(() => ({}));
+  if (!Object.keys(existing).length) await upsertRolePermissions(defaultMatrix()).catch(() => {});
+  invalidateMatrix();
+
+  const users = await selectUsers();
+  let migrated = 0;
+  let skipped = 0;
+  for (const user of users) {
+    const position = positionOf(user);
+    if (String(user.role || "") === position && POSITIONS[position]) {
+      skipped++;
+      continue;
+    }
+    await updateUser(user.id, { role: position });
+    migrated++;
+  }
+  const matrix = await loadMatrix(true);
+  return ok({ migrated, skipped, total: users.length, matrix });
+};
+
+/* ============================================================
+   Публичные заявления: два независимых направления
+     1) Полицейская Академия — academy_form → applications(app_type=academy)
+     2) Контрактная служба   — contract_form → applications(app_type=contract)
+   ============================================================ */
+
+/** Кулдаун между заявками одного направления (IP + отпечаток браузера). */
+export const APPLY_RATE_MS = 10 * 60 * 1000;
+
+export const opAcademyCaptcha: OpFn = async () => ok(await captchaQuestion());
+
+/** Публичное чтение форм (главная страница). */
+export const opAcademyFormGet: OpFn = async (_se, body) => {
+  const only = kindOf(body?.kind);
+  if (only) {
+    const form = await loadForm(only.key);
+    return ok({ form, forms: { [only.key]: form } });
+  }
+  const forms = await loadForms();
+  return ok({ forms, form: forms[APP_KINDS.academy.key] });
+};
+
+/** Сохранение формы направления (конструктор в /ptd). */
+export const opAcademyFormSave: OpFn = async (se, body) => {
+  const blocked = needProfile(se);
+  if (blocked) return blocked;
+  if (!canPerm(se.profile, "can_edit_academy_form", se.matrix)) {
+    return deny("Нет права настраивать формы заявлений.");
+  }
+  try {
+    const form = await saveForm(String(body?.kind || ""), body?.form, myNick(se));
+    return ok({ form });
+  } catch (error: any) {
+    // Валидация формы — это ошибка запроса (400), а не сбой базы
+    if (error?.code === "invalid-argument") return fail("invalid-argument", String(error.message));
+    throw error;
+  }
+};
+
+/** Открытие/закрытие приёма по направлению. */
+export const opAcademyOpenSet: OpFn = async (se, body) => {
+  const blocked = needProfile(se);
+  if (blocked) return blocked;
+  if (!canPerm(se.profile, "can_edit_academy_form", se.matrix)) {
+    return deny("Нет права открывать или закрывать приём заявлений.");
+  }
+  const def = kindOf(body?.kind);
+  if (!def) return fail("invalid-argument", "Неизвестное направление приёма.");
+  const form = await setFormOpen(def.key, body?.open === true, myNick(se));
+  return ok({ kind: def.key, open: form.open });
+};
+
+/** Отправка заявки (публично): honeypot → приём → капча → ответы → лимит → дубли. */
+export const opAcademyApply: OpFn = async (_se, body, ctx) => {
+  const data = body?.data && typeof body.data === "object" ? body.data : {};
+  const def = kindOf(data.kind) || APP_KINDS.academy;
+
+  // 1. Honeypot: бот заполнил невидимое поле — молча «принимаем», но не пишем
+  if (String(data.websiteUrl || "").trim()) return ok({ submitted: false });
+
+  // 2. Приём по направлению открыт?
+  const form = await loadForm(def.key);
+  if (!form.open) {
+    return fail("recruitment-closed", `Приём заявлений «${def.fullLabel}» временно закрыт. Следите за объявлениями.`);
+  }
+
+  // 3. Контрольный вопрос
+  const captcha = await checkCaptcha(data.captcha);
+  if (captcha.code) return fail(captcha.code, captcha.error);
+
+  // 4. Ответы по актуальной форме
+  const checked = validateAnswers(form, data.answers);
+  if (checked.error) return fail("invalid-answers", checked.error);
+  const nick = checked.nick;
+  const nicknameNorm = nickKey(nick);
+
+  // 5. Кулдаун: IP + отпечаток браузера, отдельно для каждого направления
+  const ip = String(ctx?.ip || "").slice(0, 80);
+  const fingerprint = String(data.fp || "").slice(0, 80);
+  const ipHash = ip || fingerprint ? sha256Hex(`${def.key}|${ip}|${fingerprint}`).slice(0, 40) : "";
+  if (ipHash) {
+    const left = await rateLimitLeft(`${def.key}:${ipHash}`, APPLY_RATE_MS);
+    if (left > 0) {
+      return fail(
+        "rate-limited",
+        `Заявку можно отправить не чаще раза в 10 минут. Повторите через ${Math.ceil(left / 60000)} мин.`,
+      );
+    }
+  }
+
+  // 6. Дубли: «на рассмотрении» по этому направлению или по второму
+  const current = await findApplicationByNick(def.key, nicknameNorm);
+  if (current && current.status === "pending") {
+    return fail(
+      "duplicate-pending",
+      `Заявка игрока «${nick}» на «${def.fullLabel}» уже находится на рассмотрении. Повторная отправка будет доступна после решения.`,
+    );
+  }
+  const otherDef = otherKindOf(def.key);
+  const otherCurrent = await findApplicationByNick(otherDef.key, nicknameNorm);
+  if (otherCurrent && otherCurrent.status === "pending") {
+    return fail(
+      "duplicate-pending",
+      `У игрока «${nick}» уже есть заявка на «${otherDef.fullLabel}» на рассмотрении — дождитесь решения руководства.`,
+    );
+  }
+
+  // 7. Запись: ответы + снимок формы (анкета останется читаемой после правок)
+  const levelField = form.fields.find((field) => field.system === "level" || field.id === "level");
+  const level = levelField ? Number(checked.values[levelField.id]) || 0 : 0;
+  const code = applicationCode();
+  try {
+    await insertApplication({
+      appType: def.key,
+      nickname: nick,
+      nicknameNorm,
+      level,
+      answers: checked.values,
+      formSnapshot: form.fields,
+      ipHash: ipHash.slice(0, 16),
+      code,
+    });
+  } catch (error: any) {
+    if (error?.code === "already-exists") {
+      return fail("duplicate-pending", `Заявка игрока «${nick}» уже находится на рассмотрении.`);
+    }
+    throw error;
+  }
+  if (ipHash) await touchRateLimit(`${def.key}:${ipHash}`);
+
+  return ok({ submitted: true, code, nick, kind: def.key, kindLabel: def.label });
+};
+
+/** Статус заявки по никнейму (публично): ищем сразу в обоих направлениях. */
+export const opAcademyStatus: OpFn = async (_se, body) => {
+  const nick = String(body?.nick || "").trim();
+  if (!NICK_RE.test(nick)) return fail("invalid-nick", "Введите никнейм в формате «Имя_Фамилия».");
+
+  const rows = await selectApplicationsByNick(nickKey(nick));
+  if (!rows.length) return fail("not-found", "Заявка с таким никнеймом не найдена.", 404);
+
+  const apps = rows.map((row) => {
+    const view = applicationView(row);
+    const base = {
+      kind: view.kind,
+      kindRu: view.kindRu,
+      kindFullRu: view.kindFullRu,
+      nick: view.nick,
+      status: view.status,
+      statusRu: STATUS_RU[view.status] || view.status,
+      comment: view.comment,
+      reviewedBy: view.reviewedBy,
+      reviewedAt: view.reviewedAt,
+      createdAt: view.createdAt,
+      level: view.level,
+      code: view.code,
+    };
+    // Ответы и снимок формы — только для контракта (из них собирается BB-код)
+    return view.kind === "contract"
+      ? { ...base, answers: view.answers, formSnapshot: view.formSnapshot }
+      : base;
+  });
+  apps.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+  return ok({ nick, apps, ...apps[0] });
+};
+
+/** Вкладка «Заявки» (право can_view_academy_apps). */
+export const opAcademyList: OpFn = async (se, body) => {
+  const blocked = needProfile(se);
+  if (blocked) return blocked;
+  if (!canPerm(se.profile, "can_view_academy_apps", se.matrix)) return deny("Нет доступа к заявкам.");
+
+  const only = kindOf(body?.kind);
+  const rows = await selectApplications(only ? only.key : undefined, 500);
+  return ok(
+    rows.map((row) => {
+      const view = applicationView(row);
+      return { ...view, statusRu: STATUS_RU[view.status] || view.status };
+    }),
+  );
+};
+
+/** Решение по заявке (право can_review_academy_apps). */
+export const opAcademyReview: OpFn = async (se, body) => {
+  const blocked = needProfile(se);
+  if (blocked) return blocked;
+  if (!canPerm(se.profile, "can_review_academy_apps", se.matrix)) return deny("Нет права рассматривать заявки.");
+
+  const def = kindOf(body?.kind) || APP_KINDS.academy;
+  const approve = body?.approve === true;
+  const comment = String(body?.comment || "").trim().slice(0, 500);
+  if (!approve && !comment) return fail("invalid-argument", "Укажите причину отклонения.");
+
+  const id = String(body?.id || "").trim();
+  if (!id) return fail("invalid-argument", "Некорректный идентификатор заявки.");
+
+  const application = await getApplication(def.key, id);
+  if (!application) return fail("not-found", "Заявка не найдена.", 404);
+
+  const target = approve ? "approved" : "rejected";
+  if (application.status === target) return fail("failed-precondition", "Заявка уже в этом статусе.");
+
+  await updateApplication(application.id, {
+    status: target,
+    review_comment: comment,
+    reviewer_nickname: myNick(se),
+    reviewed_at: new Date().toISOString(),
+  });
+  return ok(true);
+};
+
+/* ============================================================
+   Реестр операций и публичный список
+   ============================================================ */
+
+export const OPS: Record<string, OpFn> = {
+  // вход и сессия
+  login: opLogin,
+  sessionCheck: opSessionCheck,
+  logout: opLogout,
+  registerDev: opRegisterDev,
+  setupStatus: opSetupStatus,
+  // данные кабинета
+  list: opList,
+  get: opGet,
+  set: opSet,
+  add: opAdd,
+  update: opUpdate,
+  delete: opDelete,
+  sync: opSync,
+  // состав PTD
+  staffCreate: opStaffCreate,
+  staffUpdate: opStaffUpdate,
+  assignPosition: opAssignPosition,
+  // отчёты и выплаты
+  review: opReview,
+  deduct: opDeduct,
+  // матрица прав
+  rbacGet: opRbacGet,
+  rbacSave: opRbacSave,
+  migrateRbac: opMigrateRbac,
+  // публичные заявления
+  academyCaptcha: opAcademyCaptcha,
+  academyApply: opAcademyApply,
+  academyStatus: opAcademyStatus,
+  academyList: opAcademyList,
+  academyReview: opAcademyReview,
+  academyFormGet: opAcademyFormGet,
+  academyFormSave: opAcademyFormSave,
+  academyOpenSet: opAcademyOpenSet,
+};
+
+/** Операции без входа (главная страница, вход, проверка сессии). */
+export const PUBLIC_OPS = new Set<string>([
+  "login",
+  "logout",
+  "sessionCheck",
+  "registerDev",
+  "setupStatus",
+  "academyCaptcha",
+  "academyApply",
+  "academyStatus",
+  "academyFormGet",
+]);
