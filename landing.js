@@ -9,18 +9,14 @@
    honeypot, контрольный вопрос, кулдаун 10 минут и блокировка дублей (на сервере).
    Проверка статуса ищет заявку сразу по обоим направлениям. */
 
-import { firebaseConfig } from "./firebase-config.js";
+import { appConfig } from "./config.js";
 import { buildContractBB, copyToClipboard } from "./bbcode.js";
 
-const vercelBase = String(firebaseConfig?.vercelApiBase || "").trim().replace(/\/+$/, "");
+const vercelBase = String(appConfig?.vercelApiBase || "").trim().replace(/\/+$/, "");
 const onVercel = typeof location !== "undefined" && location.origin === vercelBase;
 const apiBase = () => onVercel ? "" : vercelBase;
 const DB_URL = apiBase() + "/api/db";
 
-/* Анонимная сессия (хэндшейк с сервером) — хранится локально, как в кабинете */
-const AUTH_KEY = "lspd_auth_v1";
-const loadAuth = () => { try { return JSON.parse(localStorage.getItem(AUTH_KEY) || "null") || null; } catch { return null; } };
-const saveAuth = a => { try { a ? localStorage.setItem(AUTH_KEY, JSON.stringify(a)) : localStorage.removeItem(AUTH_KEY); } catch { } };
 const sleepMs = ms => new Promise(r => setTimeout(r, ms));
 
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -41,7 +37,7 @@ function browserFp() {
 
 /* Локальный (браузерный) кулдаун между заявками — отдельный для каждого
    направления. Первая линия rate limit; авторитетная проверка — на сервере
-   (api/db.js: academy_rl/{направление + хэш IP/браузер}). */
+   (таблица rate_limits: направление + хэш IP/отпечатка браузера). */
 const APPLY_COOLDOWN_MS = 10 * 60 * 1000; // те же 10 минут, что и на сервере
 const cooldownKey = kind => `lspd_apply_at_v1_${kind}`;
 const markApplied = kind => { try { localStorage.setItem(cooldownKey(kind), String(Date.now())); } catch { } };
@@ -60,14 +56,13 @@ async function dbCall(body, { timeout = 12000, retries = 1 } = {}) {
         fetch(DB_URL, {
           method: "POST",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify({ ...body, auth: loadAuth() }),
+          body: JSON.stringify({ ...body }),
         }),
         new Promise((_, rej) => setTimeout(() =>
           rej(Object.assign(new Error("Сервер долго отвечает. Проверьте соединение."), { code: "deadline-exceeded" })), timeout)),
       ]);
       if ([502, 503, 504].includes(resp.status) && i < retries) { await sleepMs(700); continue; }
       const json = await resp.json().catch(() => ({ ok: false, message: "Некорректный ответ сервера" }));
-      if (json.auth) saveAuth(json.auth);
       if (!json.ok) throw Object.assign(new Error(json.message || "Ошибка сервера"), { code: json.code || "internal" });
       return json.data;
     } catch (e) {

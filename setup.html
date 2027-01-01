@@ -29,7 +29,7 @@
   <div id="toastRoot" class="toast-root"></div>
 
   <script type="module">
-    import { firebaseConfig } from "./firebase-config.js";
+    import { appConfig } from "./config.js";
     const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
     function toast(msg, type = "") {
@@ -42,13 +42,8 @@
     }
 
     /* Серверный шлюз /api/db — на домене Vercel относительный путь, с других хостов — абсолютный */
-    const vercelBase = String(firebaseConfig?.vercelApiBase || "").trim().replace(/\/+$/, "");
+    const vercelBase = String(appConfig?.vercelApiBase || "").trim().replace(/\/+$/, "");
     const DB_URL = (location.origin === vercelBase ? "" : vercelBase) + "/api/db";
-
-    /* Анонимная сессия Firebase поддерживается сервером: клиент хранит токены */
-    const AUTH_KEY = "lspd_auth_v1";
-    const loadAuth = () => { try { return JSON.parse(localStorage.getItem(AUTH_KEY) || "null") || null; } catch { return null; } };
-    const saveAuth = a => { try { a ? localStorage.setItem(AUTH_KEY, JSON.stringify(a)) : localStorage.removeItem(AUTH_KEY); } catch { } };
 
     /* Вызов серверного шлюза /api/db (таймаут 8с, до 2 ретраев) */
     async function dbCall(body) {
@@ -56,11 +51,10 @@
       for (let i = 0; i <= 2; i++) {
         try {
           const resp = await Promise.race([
-            fetch(DB_URL, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...body, auth: loadAuth() }) }),
+            fetch(DB_URL, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...body }) }),
             new Promise((_, rej) => setTimeout(() => rej(new Error("Сервер долго отвечает. Проверьте соединение.")), 8000)),
           ]);
           const json = await resp.json().catch(() => ({ ok: false, message: "Некорректный ответ сервера" }));
-          if (json.auth) saveAuth(json.auth);
           if (!json.ok) throw new Error(json.message || "Ошибка сервера");
           return json.data;
         } catch (e) {

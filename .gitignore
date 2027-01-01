@@ -1,0 +1,11 @@
+node_modules/
+.next/
+.vercel/
+.selftest/
+.env
+.env.local
+.env.*.local
+*.log
+grep.txt
+npm-install.log
+.DS_Store

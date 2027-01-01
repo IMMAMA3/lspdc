@@ -1,10 +1,24 @@
 {
   "name": "lspd-center",
-  "version": "1.0.0",
+  "version": "3.0.0",
   "private": true,
   "type": "module",
-  "description": "LSPD Center · Evolve RP — статический сайт + серверный шлюз /api/db (Vercel Edge)",
+  "description": "LSPD Center · Evolve RP — публичный сайт + закрытый кабинет PTD. Все обращения к Supabase (PostgreSQL) выполняются ТОЛЬКО на сервере в Vercel Functions /api/*, браузер к базе не подключается.",
   "engines": {
-    "node": "26.x"
+    "node": "22.x"
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "^2.45.4"
+  },
+  "devDependencies": {
+    "@types/node": "^22.7.5",
+    "typescript": "^5.6.3"
+  },
+  "scripts": {
+    "check": "node --check app.js && node --check landing.js && node --check bbcode.js && node --check config.js",
+    "check:imports": "node scripts/check-imports.mjs",
+    "selftest": "node scripts/selftest.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "npm run check && npm run check:imports && npm run selftest"
   }
 }

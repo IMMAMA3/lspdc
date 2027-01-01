@@ -1,37 +1,35 @@
 "use strict";
 
 /* ============ LSPD Center — данные через серверный REST /api/db (Vercel) ============ */
-/* Firebase SDK в браузере больше НЕ используется: ни один запрос не уходит напрямую
-   на *.googleapis.com / *.firebaseio.com — клиент общается только с нашим сервером
-   Vercel (api/db.js — Firestore REST + проверка прав, api/logs.js — логи). */
+/* Браузер общается ТОЛЬКО с нашими серверными функциями Vercel:
+     /api/db      — операции с PostgreSQL (Supabase) и проверка прав;
+     /api/auth/*  — вход, проверка сессии, выход;
+     /api/logs    — живые логи LSPD.
+   Ни ключей базы, ни supabase-js на клиенте нет: прямых запросов к базе из
+   браузера не существует, поэтому суточные лимиты и блокировки не влияют. */
 
-import { firebaseConfig } from "./firebase-config.js";
+import { appConfig } from "./config.js";
 import { buildContractBB, copyToClipboard } from "./bbcode.js";
 
 const SESSION_KEY = "lspd_session_v2";
 
 /* ---------- База API (относительно домена Vercel / абсолютная с github.io) ---------- */
-const vercelBase = String(firebaseConfig?.vercelApiBase || "").trim().replace(/\/+$/, "");
+const vercelBase = String(appConfig?.vercelApiBase || "").trim().replace(/\/+$/, "");
 const onVercel = typeof location !== "undefined" && location.origin === vercelBase;
 const apiBase = () => onVercel ? "" : vercelBase;
 const DB_URL = apiBase() + "/api/db";
-const LOGS_URL = apiBase() + "/api/logs"; // Vercel Edge-функция api/logs.js — основной путь
-const LOGS_FALLBACK_URL = String(firebaseConfig?.proxyFallbackUrl || "").trim().replace(/\/+$/, "")
-  ? String(firebaseConfig.proxyFallbackUrl).trim().replace(/\/+$/, "") + "/" : ""; // запасной workers.dev
+const LOGS_URL = apiBase() + "/api/logs";
+const LOGS_FALLBACK_URL = String(appConfig?.logsFallbackUrl || "").trim().replace(/\/+$/, "")
+  ? String(appConfig.logsFallbackUrl).trim().replace(/\/+$/, "") + "/" : "";
 
 /* ---------- Слой данных: /api/db (таймаут 8 с, до 2 авто-ретраев) ---------- */
-/* Анонимная сессия Firebase поддерживается СЕРВЕРОМ (Firebase Auth REST):
-   клиент хранит и передаёт idToken/refreshToken/localId (lspd_auth_v1),
-   сервер обновляет токен при истечении и сам пишет uids/{localId} → userId. */
-const AUTH_KEY = "lspd_auth_v1";
-/* Долгоживущий токен сессии (30 дней) — переживает истечение Firebase-токена
-   и смену анонимного сеанса: по нему сервер восстанавливает привязку uids. */
+/* Сессия — подписанный сервером токен на 30 дней: сторонних сервисов нет,
+   сервер продлевает его при входе и проверке сессии, поэтому «Сессия истекла»
+   не появляется у активных пользователей. */
 const SESSION_TOKEN_KEY = "lspd_session_token_v1";
-/* Устаревшие/конфликтующие ключи, которые чистим при входе */
-const LEGACY_AUTH_KEYS = ["lspd_session", "lspd_session_v1", "lspd_token", "lspd_user", "lspd_profile", "token", "auth"];
+/* Устаревшие/конфликтующие ключи (включая токены прежней Firebase-версии) */
+const LEGACY_AUTH_KEYS = ["lspd_session", "lspd_session_v1", "lspd_token", "lspd_user", "lspd_profile", "token", "auth", "lspd_auth_v1"];
 const AUTH_GRACE_MS = 3000; // окно «свежего логина»: ошибки 401 в нём игнорируются
-const loadAuth = () => { try { return JSON.parse(localStorage.getItem(AUTH_KEY) || "null") || null; } catch { return null; } };
-const saveAuth = a => { try { a ? localStorage.setItem(AUTH_KEY, JSON.stringify(a)) : localStorage.removeItem(AUTH_KEY); } catch { } };
 const loadSessionToken = () => { try { return localStorage.getItem(SESSION_TOKEN_KEY) || ""; } catch { return ""; } };
 const saveSessionToken = t => { try { t ? localStorage.setItem(SESSION_TOKEN_KEY, String(t)) : localStorage.removeItem(SESSION_TOKEN_KEY); } catch { } };
 const clearLegacyAuthKeys = () => {
@@ -48,15 +46,14 @@ async function dbCall(body, { timeout = 8000, retries = 2 } = {}) {
           method: "POST",
           headers: { "content-type": "application/json" },
           // долгоживущий токен прикладываем к КАЖДОМУ запросу — сервер сам
-          // восстановит привязку uids, если анонимная сессия сменилась
-          body: JSON.stringify({ ...body, session: body.session || loadSessionToken(), auth: loadAuth() }),
+          // проверит подпись и продлит срок действия
+          body: JSON.stringify({ ...body, session: body.session || loadSessionToken() }),
         }),
         new Promise((_, rej) => setTimeout(() =>
           rej(Object.assign(new Error("Сервер долго отвечает."), { code: "deadline-exceeded" })), timeout)),
       ]);
       if ([502, 503, 504].includes(resp.status) && i < retries) { await sleepMs(700); continue; }
       const json = await resp.json().catch(() => ({ ok: false, code: "internal", message: "Некорректный ответ сервера" }));
-      if (json.auth) saveAuth(json.auth); // сервер мог обновить токен сессии
       if (json.session) saveSessionToken(json.session); // продлённый токен на 30 дней
       if (json.data?.session) saveSessionToken(json.data.session); // login / sessionCheck
       if (!json.ok) throw Object.assign(new Error(json.message || "Ошибка базы"), { code: json.code || "internal" });
@@ -115,9 +112,9 @@ const PTD_RANK_ORDER = [
   "сержант", "младший сержант", "офицер", "кадет",
 ];
 
-/* ---------- Состояние (зеркало Firestore) ---------- */
+/* ---------- Состояние (зеркало данных сервера) ---------- */
 const S = {
-  profile: null,   // документ users/{id} текущего пользователя
+  profile: null,   // профиль текущего пользователя (таблица users)
   sessionId: localStorage.getItem(SESSION_KEY) || null, // читается синхронно при инициализации — мгновенный вход без мелькания логина
   users: [], form: null, payouts: {}, reports: [], balances: {}, history: [],
   usersLoaded: false,   // список сотрудников получен (до этого — skeleton)
@@ -331,8 +328,8 @@ function initAuth() {
       submit.innerHTML = "🔌 Подключение...";
       submit.innerHTML = "🔎 Проверка данных...";
 
-      /* 2. Сервер проверяет пароль, пишет nickname/login/role в токен,
-            связывает uids и возвращает профиль + session (30 дней) */
+      /* 2. Сервер проверяет пароль (scrypt), выдаёт токен сессии на 30 дней
+            и возвращает профиль с актуальной матрицей прав */
       const profile = await dbCall({ op: "login", login, pass }, { timeout: 10000, retries: 0 });
       if (!profile?.id) throw Object.assign(new Error("Неверный логин или пароль."), { code: "WRONG_CREDS" });
 
@@ -345,7 +342,7 @@ function initAuth() {
       S.sessionOk = true;
       S.sessionReady = true;
       /* ... и только потом разрешаем фоновые запросы: 3 секунды после логина
-         ответ 401 не приводит к выходу (защита от гонки/прогрева Firestore) */
+         ответ 401 не приводит к выходу (защита от гонки при старте) */
       S.authGraceUntil = Date.now() + AUTH_GRACE_MS;
       S.authFailures = 0;
 
@@ -365,12 +362,12 @@ function initAuth() {
 }
 
 /* ---------- Распознавание сетевых/правовых сбоев убрано: ошибки приходят
-   с сервера уже готовыми русскими сообщениями (api/db.js) ---------- */
+   с сервера уже готовыми русскими сообщениями (/api/db) ---------- */
 
 /* ---------- Сессия: проверка/самовосстановление и защита от ложных 401 ---------- */
 
 /* Проверка сессии по долгоживущему токену (аналог /api/auth/me).
-   Восстанавливает привязку uids, если анонимный сеанс Firebase сменился. */
+   Сервер продлевает токен и возвращает актуальный профиль. */
 async function sessionCheck() {
   const token = loadSessionToken();
   if (!token) return false;
@@ -405,8 +402,9 @@ async function guardSession(ex) {
 
 function doLogout() {
   stopPolling(); // опрос сервера прежнего пользователя останавливаем
-  saveAuth(null); // анонимная сессия Firebase (токены) больше не нужна
-  saveSessionToken(null); // долгоживущий токен тоже сбрасываем
+  // Серверная сессия хранится в подписанном токене: просим сервер удалить cookie
+  fetch(apiBase() + "/api/auth/logout", { method: "POST", credentials: "include" }).catch(() => { });
+  saveSessionToken(null); // долгоживущий токен сбрасываем и на клиенте
   appRendered = false; // следующий вход перерисует интерфейс с нуля
   S.sessionId = null;
   S.profile = null;
@@ -513,13 +511,10 @@ function updateUsersTable() {
 }
 
 /* ---------- Синхронизация кабинета: ОДИН запрос `sync` вместо 8 ---------- */
-/* Раньше каждый тик (6 с) отправлял 8 Edge-вызовов, и каждый читал
-   uids + users + rbac из Firestore → быстрый выход на квоту и ошибка
-   «Слишком много запросов» (429 resource-exhausted). Теперь:
-   • один вызов `sync` отдаёт users/balances/history/reports/form/payouts/
-     integrations/academy сразу;
-   • интервал 15 с, не чаще одного запроса в 4 с;
-   • при 429 — тихая пауза-бэкофф (30 → 60 → 150 с), без красных тостов. */
+/* Каждый тик отправляет один серверный вызов `sync`, который отдаёт
+   users/balances/history/reports/form/payouts/integrations/academy сразу —
+   вместо восьми отдельных запросов к базе. Интервал 30 с, не чаще одного
+   запроса в 4 с; при 429 — тихая пауза-бэкофф (30 → 60 → 150 с). */
 let pollTimer = null, pollBusy = false, lastPollAt = 0;
 let pollPauseSteps = 0;        // 0 — норма; далее шаги паузы по 30 с
 let pollPausedUntil = 0;
@@ -589,7 +584,7 @@ async function pollNow({ force = false } = {}) {
   if (typeof document !== "undefined" && document.hidden) return;
   // «Окно свежего логина» — не долбим сервер и не рискуем ложным 401
   if (Date.now() < S.authGraceUntil) return;
-  // Пауза после 429: ждём, пока лимит Firestore не отпустит
+  // Пауза после 429: ждём, пока серверный лимит запросов не отпустит
   if (Date.now() < pollPausedUntil) return;
   // Не чаще одного запроса в MIN_POLL_GAP (кроме явного force)
   if (!force && Date.now() - lastPollAt < MIN_POLL_GAP) return;
@@ -604,13 +599,13 @@ async function pollNow({ force = false } = {}) {
     if (S.view === "users") updateUsersTable(); // фоновый список справа
     safeRenderView();                           // полный рендер — только вне форм
   } catch (ex) {
-    /* 429 от Firestore: тихо ждём, интерфейс продолжает работать на
+    /* 429 от сервера: тихо ждём, интерфейс продолжает работать на
        последних данных; красный тост — максимум один раз в 10 минут */
     if (ex?.code === "resource-exhausted") {
       pollPauseSteps = Math.min(pollPauseSteps + 1, 5);
       const pauseSec = pollPauseSteps * 30;
       pollPausedUntil = Date.now() + pauseSec * 1000;
-      console.warn(`Лимит запросов Firestore — пауза ${pauseSec} с`);
+      console.warn(`Сервер ограничил частоту запросов — пауза ${pauseSec} с`);
       if (Date.now() > syncThrottleToastAt) {
         syncThrottleToastAt = Date.now() + 10 * 60 * 1000;
         toast(`Сервер ограничил частоту запросов — обновление приостановлено на ${pauseSec} с.`, "");
@@ -2352,7 +2347,7 @@ let rbacDraft = null;
 let rbacSaveTimer = null;
 
 /* Автосохранение матрицы (debounce 800 мс): чекбокс срабатывает мгновенно,
-   запись в Firestore уходит фоном — без кнопок и «откатов» после F5. */
+   запись на сервер уходит фоном — без кнопок и «откатов» после F5. */
 function scheduleRbacSave() {
   clearTimeout(rbacSaveTimer);
   rbacSaveTimer = setTimeout(autoSaveRbac, 800);
@@ -2404,7 +2399,7 @@ function viewRbac() {
       <tbody>${rows}</tbody>
     </table>
   </div>
-  <div class="glass card hint">Developer всегда имеет полный доступ и в матрице не участвует (и не может снять права у себя). Рядовой состав сдаёт и видит только свои отчёты; D.C. — плюс просмотр/одобрение отчётов и заявок; Commander/Assist. Curator — управление составом; Curator — все права. Изменения проверяются и на сервере (api/db.js).</div>`;
+  <div class="glass card hint">Developer всегда имеет полный доступ и в матрице не участвует (и не может снять права у себя). Рядовой состав сдаёт и видит только свои отчёты; D.C. — плюс просмотр/одобрение отчётов и заявок; Commander/Assist. Curator — управление составом; Curator — все права. Изменения проверяются и на сервере (/api/db).</div>`;
 }
 
 function bindRbac() {
@@ -2576,8 +2571,8 @@ if (S.sessionId) {
   document.getElementById("appScreen").classList.remove("hidden");
   document.getElementById("btnLogout").onclick = doLogout;
   showBootOverlay();
-  /* Сначала подтверждаем сессию по 30-дневному токену (и лечим привязку uids,
-     если анонимный сеанс Firebase сменился), затем запускаем опрос данных. */
+  /* Сначала подтверждаем сессию по 30-дневному токену (сервер его продлевает),
+     затем запускаем опрос данных. */
   sessionCheck()
     .then(ok => { if (ok) enterApp(); })
     .finally(() => startPolling({ delay: 200 }));
