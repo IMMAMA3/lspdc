@@ -1521,6 +1521,309 @@ export const opFeedbackDelete: OpFn = async (se, body) => {
 };
 
 /* ============================================================
+   Веб-терминал PTD (LSPD OS Console)
+   ============================================================
+   Все команды проверяют права в матрице role_permissions и иерархию
+   рангов на СЕРВЕРЕ: клиент получает либо результат, либо отказ. */
+
+const TERM_DENY = "У вас недостаточно прав для использования данной команды.";
+
+type TermKind = "ok" | "err" | "muted" | "accent";
+type TermLine = { t: string; k: TermKind };
+
+/** ID должности (1–7, 99) → ключ роли в базе */
+const ROLE_BY_ID: Record<string, string> = (() => {
+  const map: Record<string, string> = {};
+  for (const [key, meta] of Object.entries(POSITIONS)) map[String(meta.level)] = key;
+  return map;
+})();
+
+const posIdOf = (row: UserRow): string => String(POSITIONS[positionOf(row)]?.level || 0);
+const posTitleOf = (row: UserRow): string => POSITIONS[positionOf(row)]?.title || String(positionOf(row) || "—");
+const termPad = (value: unknown, width: number): string => {
+  const text = String(value ?? "");
+  return text.length >= width ? text.slice(0, width - 1) + "…" : text + " ".repeat(width - text.length);
+};
+const termDate = (value: unknown): string => {
+  const date = new Date(String(value ?? ""));
+  if (!Number.isFinite(date.getTime())) return "—";
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${p(date.getUTCDate())}.${p(date.getUTCMonth() + 1)}.${date.getUTCFullYear()}`;
+};
+
+/** Поиск сотрудника по игровому никнейму (без учёта регистра). */
+async function findUserByNickname(input: string): Promise<UserRow | null> {
+  const key = normNick(input).toLowerCase();
+  if (!key) return null;
+  const users = await selectUsers();
+  return users.find((user) => normNick(user.nickname).toLowerCase() === key) || null;
+}
+
+/** Активность: последний отчёт или дата вступления (порог 5 дней). */
+function activityOf(rows: ReportRow[], createdAt: unknown): { active: boolean; last: string } {
+  let last = Date.parse(String(createdAt || "")) || 0;
+  for (const row of rows) last = Math.max(last, Date.parse(String(row.created_at || "")) || 0);
+  if (!last) return { active: false, last: "—" };
+  const days = Math.floor((Date.now() - last) / 86400000);
+  return { active: days <= 5, last: termDate(new Date(last).toISOString()) };
+}
+
+export const opTerminal: OpFn = async (se, body) => {
+  const blocked = needProfile(se);
+  if (blocked) return blocked;
+  const p = se.profile as UserRow;
+  const me = rawNick(p.nickname);
+  const dev = isDev(p);
+
+  const raw = String(body?.cmd ?? "").trim();
+  if (!raw) return ok({ lines: [] });
+
+  const parts = raw.split(/\s+/);
+  const cmd = String(parts[0] || "").toLowerCase();
+  const arg1 = String(parts[1] || "").trim();
+  const arg2 = String(parts[2] || "").trim();
+  const reason = parts.slice(2).join(" ").trim();
+  const may = (perm: string): boolean => dev || canPerm(p, perm, se.matrix);
+  const say = (t: string, k: TermKind = "muted"): TermLine => ({ t, k });
+  const denied = (): OpResult => ok({ lines: [say(TERM_DENY, "err")] });
+
+  /** Цель действия: ник обязателен, ранг строго ниже исполнителя. */
+  const targetOf = async (nick: string): Promise<{ target: UserRow } | { error: OpResult }> => {
+    if (!nick) return { error: ok({ lines: [say("Формат: <Nick_Name> — игровой ник через подчёркивание.", "err")] }) };
+    const target = await findUserByNickname(nick);
+    if (!target) return { error: ok({ lines: [say(`Сотрудник «${nick}» не найден.`, "err")] }) };
+    if (target.id === se.userId) return { error: denied() };
+    if (!dev && (positionOf(target) === "developer" || levelOf(target) >= levelOf(p))) return { error: denied() };
+    return { target };
+  };
+
+  switch (cmd) {
+    /* ------------------------------ help ------------------------------ */
+    case "help":
+      return ok({
+        lines: [
+          say(`PS LSPD-OS:\\PTD\\${me}> help`, "accent"),
+          say(""),
+          say("Доступные команды:", "ok"),
+          say("  help                        — эта справка"),
+          say("  clear                       — очистить окно терминала"),
+          say("  me | info                   — карточка текущего сотрудника"),
+          say("  roster [фильтр]             — состав PTD (право can_view_roster)"),
+          say("  check <Nick_Name>           — досье сотрудника (право can_view_roster)"),
+          say("  set <Nick_Name> <id>        — сменить должность (право can_manage_users)"),
+          say("  warn <Nick_Name> <причина>  — +1 предупреждение (право can_issue_warnings)"),
+          say("  unwarn <Nick_Name> <причина> — −1 предупреждение (право can_issue_warnings)"),
+          say("  reprimand <Nick_Name> <причина> — +1 выговор (право can_issue_warnings)"),
+          say("  unreprimand <Nick_Name> <причина> — −1 выговор (право can_issue_warnings)"),
+          say("  logs [N]                    — последние аудит-логи (право can_view_audit_logs)"),
+          say("  delreport <ID_отчёта>       — удалить отчёт (право can_delete_reports)"),
+          say("  delapp <ID_заявки>          — удалить заявку (право can_delete_academy_apps)"),
+          say(""),
+          say("ID должностей:", "ok"),
+          say("  1 — Student of PTD        5 — Commander of PTD"),
+          say("  2 — Officer of PTD        6 — Assist. Curator of PTD"),
+          say("  3 — Instructor of PTD     7 — Curator of PTD"),
+          say("  4 — D.C. of PTD          99 — Developer"),
+          say(""),
+          say("Примеры:", "ok"),
+          say("  set Loys_Surolev 3"),
+          say("  warn Loys_Surolev Нарушение регламента PTD"),
+          say("  check Loys_Surolev"),
+        ],
+      });
+
+    /* ----------------------------- clear ----------------------------- */
+    case "clear":
+      return ok({ lines: [], clear: true });
+
+    /* ---------------------------- me / info --------------------------- */
+    case "me":
+    case "info": {
+      const rows = await selectReports({ authorId: se.userId, limit: 500 });
+      const approved = rows.filter((row) => row.status === "approved").length;
+      const act = activityOf(rows, p.created_at);
+      return ok({
+        lines: [
+          say(`Карточка: ${me}`, "accent"),
+          say("────────────────────────────────────────"),
+          say(`Должность : ${posTitleOf(p)} (ID ${posIdOf(p)})`, "ok"),
+          say(`Вступление: ${termDate(p.created_at)}`),
+          say(`Предупреж.: ${Math.max(0, Number(p.warnings_count) || 0)}/3${p.warnings_locked ? " (выдача заблокирована)" : ""}`),
+          say(`Выговоры  : ${Math.max(0, Number(p.reprimands_count) || 0)}/3`),
+          say(`Отчёты    : ${rows.length} (одобрено ${approved})`),
+          say(`Активность: ${act.last} · ${act.active ? "Активен" : "Неактивен"}`),
+        ],
+      });
+    }
+
+    /* ----------------------------- roster ---------------------------- */
+    case "roster": {
+      if (!may("can_view_roster")) return denied();
+      const query = String(arg1 || "").toLowerCase();
+      const users = await selectUsers();
+      const reports = await selectReports({ limit: 2000 }).catch(() => [] as ReportRow[]);
+      const rows = users
+        .filter((user) => {
+          if (!query) return true;
+          return String(user.nickname || "").toLowerCase().includes(query)
+            || posTitleOf(user).toLowerCase().includes(query);
+        })
+        .sort((a, b) => levelOf(b) - levelOf(a) || String(a.nickname).localeCompare(String(b.nickname), "ru"));
+
+      const lines: TermLine[] = [
+        say(`Состав PTD — ${rows.length} чел.${query ? ` · фильтр «${arg1}»` : ""}`, "accent"),
+        say(`${termPad("Ник", 22)}${termPad("Должность", 24)}${termPad("Выг", 7)}Статус`, "ok"),
+        say("─".repeat(66)),
+      ];
+      for (const user of rows) {
+        const own = reports.filter((row) => row.author_id === user.id || row.author_nickname === user.nickname);
+        const act = activityOf(own, user.created_at);
+        lines.push(say(
+          `${termPad(user.nickname, 22)}${termPad(posTitleOf(user), 24)}`
+          + `${termPad(`${Math.max(0, Number(user.reprimands_count) || 0)}/3`, 7)}`
+          + `${act.active ? "Активен" : `Неактив ${act.last}`}`,
+        ));
+      }
+      return ok({ lines });
+    }
+
+    /* ------------------------------ check ---------------------------- */
+    case "check": {
+      if (!may("can_view_roster")) return denied();
+      if (!arg1) return ok({ lines: [say("Формат: check <Nick_Name>", "err")] });
+      const own = normNick(arg1).toLowerCase() === normNick(p.nickname).toLowerCase();
+      const target = own ? p : await findUserByNickname(arg1);
+      if (!target) return ok({ lines: [say(`Сотрудник «${arg1}» не найден.`, "err")] });
+      if (!own && !dev && (positionOf(target) === "developer" || levelOf(target) > levelOf(p))) return denied();
+      const rows = await selectReports({ authorId: target.id, limit: 500 });
+      const approved = rows.filter((row) => row.status === "approved").length;
+      const act = activityOf(rows, target.created_at);
+      return ok({
+        lines: [
+          say(`Досье: ${target.nickname}`, "accent"),
+          say("────────────────────────────────────────"),
+          say(`Должность : ${posTitleOf(target)} (ID ${posIdOf(target)})`, "ok"),
+          say(`Вступление: ${termDate(target.created_at)}`),
+          say(`Предупреж.: ${Math.max(0, Number(target.warnings_count) || 0)}/3${target.warnings_locked ? " (выдача заблокирована)" : ""}`),
+          say(`Выговоры  : ${Math.max(0, Number(target.reprimands_count) || 0)}/3`),
+          say(`Отчёты    : ${rows.length} (одобрено ${approved})`),
+          say(`Активность: ${act.last} · ${act.active ? "Активен" : "Неактивен"}`),
+        ],
+      });
+    }
+
+    /* ------------------------------- set ----------------------------- */
+    case "set": {
+      if (!may("can_manage_users") && !may("can_manage_staff")) return denied();
+      if (!arg1 || !arg2) return ok({ lines: [say("Формат: set <Nick_Name> <idДолжности>", "err")] });
+      const role = ROLE_BY_ID[arg2];
+      if (!role) {
+        return ok({
+          lines: [
+            say(`Некорректный ID должности: «${arg2}».`, "err"),
+            say("Валидные ID: 1–7 и 99", "muted"),
+            say("  1 — Student · 2 — Officer · 3 — Instructor · 4 — D.C.", "muted"),
+            say("  5 — Commander · 6 — Assist. Curator · 7 — Curator · 99 — Developer", "muted"),
+            say("Синтаксис: set <Nick_Name> <id>   (пример: set Loys_Surolev 3)", "muted"),
+          ],
+        });
+      }
+      const found = await targetOf(arg1);
+      if ("error" in found) return found.error;
+      const result = await opAssignPosition(se, { id: found.target.id, role });
+      if (!result.ok) {
+        return ok({ lines: [say(result.code === "permission-denied" ? TERM_DENY : String(result.message || "Не удалось изменить должность."), "err")] });
+      }
+      const title = POSITIONS[role]?.title || role;
+      return ok({
+        lines: [say(`Пользователю ${found.target.nickname} установлена группа ${arg2} (${title})`, "ok")],
+        user: result.data?.user || null,
+      });
+    }
+
+    /* --------------------- warn / unwarn / reprimand ------------------ */
+    case "warn":
+    case "unwarn":
+    case "reprimand":
+    case "unreprimand": {
+      if (!may("can_issue_warnings")) return denied();
+      if (!arg1 || !reason) {
+        return ok({ lines: [say(`Формат: ${cmd} <Nick_Name> <причина>`, "err")] });
+      }
+      const found = await targetOf(arg1);
+      if ("error" in found) return found.error;
+      const kind = cmd.includes("reprimand") ? "reprimand" : "warning";
+      const action = cmd.startsWith("un") ? "remove" : "add";
+      const result = await opSanction(se, { id: found.target.id, kind, action, reason });
+      if (!result.ok) {
+        return ok({ lines: [say(result.code === "permission-denied" ? TERM_DENY : String(result.message || "Не удалось выполнить действие."), "err")] });
+      }
+      const user = (result.data?.user || {}) as any;
+      const what = kind === "warning" ? "предупреждение" : "выговор";
+      const counter = kind === "warning"
+        ? `${Math.max(0, Number(user.warningsCount) || 0)}/3`
+        : `${Math.max(0, Number(user.reprimandsCount) || 0)}/3`;
+      const lines: TermLine[] = [
+        say(`${action === "add" ? "Выдано" : "Снято"}: ${what} · ${found.target.nickname} (${counter})`, "ok"),
+        say(`Причина: ${reason}`),
+      ];
+      if (action === "add" && kind === "warning" && user.warningsLocked === true && counter === "0/3") {
+        lines.push(say("3/3 предупреждений → начислен выговор, выдача предупреждений заблокирована", "accent"));
+      }
+      if (action === "add" && kind === "reprimand" && user.position === "officer") {
+        lines.push(say("3/3 выговоров → сотрудник переведён на Officer of PTD", "accent"));
+      }
+      lines.push(say("Уведомление отправлено, запись добавлена в аудит-логи"));
+      return ok({ lines, user: user?.id ? user : null });
+    }
+
+    /* ------------------------------ logs ----------------------------- */
+    case "logs": {
+      if (!may("can_view_audit_logs")) return denied();
+      const want = Math.min(50, Math.max(1, Math.floor(Number(arg1) || 10)));
+      const rows = (await selectHistory(200)).map(historyView).filter((row: any) => row.type === "audit");
+      const list = rows.slice(0, want);
+      const lines: TermLine[] = [
+        say(`Аудит-логи PTD — последние ${list.length} записей`, "accent"),
+        say("─".repeat(66)),
+      ];
+      if (!list.length) lines.push(say("Записей пока нет."));
+      for (const row of list) {
+        lines.push(say(`${termDate(new Date(row.at).toISOString())}  ${row.reason || "—"}`));
+      }
+      return ok({ lines });
+    }
+
+    /* --------------------- delreport / delapp ------------------------ */
+    case "delreport":
+    case "delapp": {
+      const isReport = cmd === "delreport";
+      if (!may(isReport ? "can_delete_reports" : "can_delete_academy_apps")) return denied();
+      const id = String(arg1 || "").trim();
+      if (!id) return ok({ lines: [say(`Формат: ${cmd} <ID>`, "err")] });
+      if (isReport) {
+        const result = await opDelete(se, { col: "reports", id });
+        if (!result.ok) {
+          return ok({ lines: [say(result.code === "permission-denied" ? TERM_DENY : String(result.message || "Отчёт не найден."), "err")] });
+        }
+        return ok({ lines: [say(`Отчёт #${id.slice(0, 5).toUpperCase()} удалён`, "ok")], refresh: "reports" });
+      }
+      let result = await opDelete(se, { col: "applications", id, kind: "academy" });
+      if (!result.ok && result.code === "not-found") {
+        result = await opDelete(se, { col: "applications", id, kind: "contract" });
+      }
+      if (!result.ok) {
+        return ok({ lines: [say(result.code === "permission-denied" ? TERM_DENY : String(result.message || "Заявка не найдена."), "err")] });
+      }
+      return ok({ lines: [say(`Заявка #${id.slice(0, 5).toUpperCase()} удалена`, "ok")], refresh: "applications" });
+    }
+
+    default:
+      return ok({ lines: [say(`Команда «${cmd}» не найдена. Введите «help» для списка команд.`, "err")] });
+  }
+};
+
+/* ============================================================
    Реестр операций и публичный список
    ============================================================ */
 
@@ -1545,6 +1848,7 @@ export const OPS: Record<string, OpFn> = {
   staffUpdate: opStaffUpdate,
   assignPosition: opAssignPosition,
   sanction: opSanction,
+  terminal: opTerminal,
   // отчёты и выплаты
   review: opReview,
   deduct: opDeduct,
