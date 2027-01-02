@@ -754,7 +754,7 @@ function renderNotifList() {
   if (!S.notif.rows.length) {
     list.innerHTML = S.notif.status === "loading"
       ? `<div class="notif-empty">Загружаем уведомления…</div>`
-      : `<div class="notif-empty">Новых уведомлений пока нет</div>`;
+      : `<div class="notif-empty">Новых уведомлений нет</div>`;
     return;
   }
   list.innerHTML = S.notif.rows.map(notifHtml).join("");
@@ -2153,7 +2153,7 @@ function viewTrainer() {
   </div>
   <div class="glass card trainer-result ${passed ? "ok" : "bad"}">
     <b>${score}/${EXAM_QUESTIONS.length} — ${passed ? "Сдано ✅" : "Не сдано ✖"}</b>
-    <span class="hint">${passed ? "Отличный результат — допускаетесь к экзамену у инструктора." : "Повторите материал и попробуйте снова (проходной балл — 10/12)."}</span>
+    <span class="hint">${passed ? "Допуск к экзамену." : "Повторите материал (проходной балл — 10/12)."}</span>
     ${wrong.length ? `<div class="trainer-review">${wrong.map(i => `
       <div class="tr-row">
         <b>${i + 1}. ${esc(EXAM_QUESTIONS[i].q)}</b>
@@ -2257,7 +2257,7 @@ function viewFeedback() {
           ${btnTrashHtml(`data-fb-del="${esc(r.id)}"`, "Удалить обращение")}
         </div></td>
       </tr>`).join("")}</tbody></table>`
-      : (S.feedbackLoaded ? `<div class="empty">Обращений пока нет</div>` : skeletonRows(6, 4))}
+      : (S.feedbackLoaded ? `<div class="empty">Обращений нет</div>` : skeletonRows(6, 4))}
   </div>`;
 }
 
@@ -2354,7 +2354,7 @@ function viewReports() {
   <div class="glass table-wrap cardify">
     ${filtered.length ? `<table>
       <thead><tr><th>Отчёт</th><th>Инструктор</th><th>Курсант</th><th>Статус</th><th>Действия</th></tr></thead>
-      <tbody>${rows}</tbody></table>` : `<div class="empty">Пока нет отчётов 🗂</div>`}
+      <tbody>${rows}</tbody></table>` : `<div class="empty">Отчётов нет</div>`}
   </div>`;
 }
 
@@ -2501,7 +2501,7 @@ function openReview(id, editMode, approveMode = false, rejectMode = false) {
       ${statusChip(r.status)}
     </div>
     <div class="qa" id="reviewAnswers">${qa}</div>
-    ${approveMode && paid > 0 ? `<div class="hint" style="margin-top:10px">💡 При одобрении инструктору будет зачислено <b style="color:var(--ok)">${fmtMoney(paid)}</b></div>` : ""}
+    ${approveMode && paid > 0 ? `<div class="hint" style="margin-top:10px">При одобрении будет зачислено <b style="color:var(--ok)">${fmtMoney(paid)}</b></div>` : ""}
     ${review ? `<div class="review-box" style="margin-top:14px">
         <label class="field"><span>Комментарий ${rejectMode ? "(обязателен при отклонении)" : "(необязательно)"}</span>
         <textarea id="reviewComment" placeholder="Ваш комментарий…">${esc(r.comment || "")}</textarea></label>
@@ -2603,7 +2603,7 @@ function viewBuilder() {
             <input type="text" data-act="opt" data-oi="${oi}" value="${esc(o)}" placeholder="Вариант ${oi + 1}" maxlength="120">
             <button class="btn btn-bad" data-act="optdel" data-oi="${oi}" title="Удалить вариант">✕</button>
           </div>`).join("")}
-        ${fl.options.length ? "" : `<span class="hint">Вариантов пока нет — нажмите «＋ Вариант», чтобы добавить.</span>`}
+        ${fl.options.length ? "" : `<span class="hint">Вариантов нет.</span>`}
         <button class="btn optadd" data-act="optadd">＋ Вариант</button>
       </div>` : ""}
   </div>`;
@@ -2620,14 +2620,14 @@ function viewBuilder() {
     <label class="field"><span>Название формы</span><input id="fbTitle" value="${esc(f.title)}"></label>
     <label class="field"><span>Описание</span><textarea id="fbDesc" style="min-height:60px">${esc(f.description)}</textarea></label>
   </div>
-  <div class="grid" id="fbFields">${f.fields.length ? f.fields.map(fieldCard).join("") : `<div class="glass empty">Полей пока нет — добавьте первое ниже 👇</div>`}</div>
+  <div class="grid" id="fbFields">${f.fields.length ? f.fields.map(fieldCard).join("") : `<div class="glass empty">Полей нет.</div>`}</div>
   <div class="glass card">
     <b style="display:block;margin-bottom:10px">Добавить поле:</b>
     <div class="fb-toolbar">
       ${FIELD_TYPES.map(t => `<button class="btn btn-sm" data-add="${t.v}">＋ ${t.label}</button>`).join("")}
     </div>
     <hr class="divider" style="margin:14px 0">
-    <span class="hint">Изменения применяются после нажатия «Сохранить форму» и сразу видны всем сотрудникам. Уже отправленные отчёты сохраняют свои ответы.</span>
+    <span class="hint">Изменения применяются после сохранения формы.</span>
   </div>`;
 }
 
@@ -2752,7 +2752,7 @@ function viewUsers() {
         <label class="field"><span>Пароль (мин. 6)</span><input id="uPass" type="text" placeholder="••••••" required></label>
       </div>
       <label class="field"><span>Должность (role)</span><select id="uPosition">${creatable}</select></label>
-      <div class="hint">Права новой должности настраиваются в матрице «Права должностей» — персональные legacy-доступы больше не нужны.</div>
+      <div class="hint">Права задаёт матрица «Права должностей».</div>
       <button class="btn btn-primary btn-block shine" type="submit">Создать аккаунт <span class="arrow">→</span></button>
       <div id="userError" class="form-error" hidden></div>
     </form>` : `<div class="glass card hint">Создавать аккаунты может Developer или руководитель с правом «Управление составом» (can_manage_staff).</div>`}
@@ -2788,7 +2788,7 @@ const sortStaffRows = list => list.slice().sort((a, b) => {
    В «Действиях» — только ✏️ (ник / пароль / должность в одном окне) и удаление. */
 function usersTableHtml() {
   if (!S.usersLoaded) return skeletonRows(4, 4);
-  if (!S.users.length) return `<div class="empty">Сотрудников пока нет — создайте первый аккаунт 👤</div>`;
+  if (!S.users.length) return `<div class="empty">Сотрудников нет</div>`;
   const rows = sortStaffRows(S.users).map(u => {
     /* Developer может редактировать и собственную строку */
     const canEdit = canManagePos(u) || (isDev() && u.id === myId());
@@ -2825,7 +2825,7 @@ function usersTableHtml() {
     </table>
     <details class="staff-hint">
       <summary>Как работают права и редактирование</summary>
-      <div class="hint">Права определяет матрица «Права должностей». Назначать можно только должности ниже своей: Curator управляет всеми до Assist. Curator, Developer — любыми. Ник, логин, пароль и должность меняются в одном окне (✏️).</div>
+      <div class="hint">Права задаёт матрица «Права должностей». Назначать можно только должности ниже своей.</div>
     </details>`;
 }
 
@@ -3096,7 +3096,7 @@ function viewCadets() {
   <div class="glass table-wrap">
     ${rows ? `<table>
       <thead><tr><th>Курсант</th>${st.options.map(o => `<th style="text-align:center">${esc(o)}</th>`).join("")}<th>Статус</th></tr></thead>
-      <tbody>${rows}</tbody></table>` : `<div class="empty">Пока нет отчётов по кадетам 🎓</div>`}
+      <tbody>${rows}</tbody></table>` : `<div class="empty">Отчётов нет</div>`}
   </div>
   <div class="glass card hint">Список обновляется автоматически: <span style="color:var(--ok)">✔</span> — экзамен сдан (отчёт одобрен), <span style="color:#fbbf24">⏳</span> — отчёт на рассмотрении, <span style="color:var(--bad)">✖</span> — отклонён, «—» — ещё не сдавал. «Готов к повышению» — сданы все типы экзаменов.</div>`;
 }
@@ -3242,7 +3242,7 @@ function viewRoster() {
   <div class="page-head">
     <div class="roster-head">
       <h2 class="grad-text">Состав отдела</h2>
-      <span class="hint">Справочник сотрудников PTD · просмотр открыт всему отделу, изменение должностей — в «Управление → Состав и доступы»</span>
+      <span class="hint">Справочник сотрудников PTD.</span>
     </div>
     <div class="fb-toolbar">
       <div class="roster-mode" role="group" aria-label="Вид списка">
@@ -3322,7 +3322,7 @@ function renderRosterBody() {
     const any = (S.roster.users || []).length;
     bodyEl.innerHTML = `<div class="glass empty">${any
       ? "Ничего не найдено — измените поиск или фильтр 🔍"
-      : "В базе пока нет сотрудников 👤"}</div>`;
+      : "Сотрудников нет"}</div>`;
     return;
   }
 
@@ -3543,7 +3543,7 @@ function renderPtdBody() {
         ${ptdDiscipCell(r.repr, "Выговоры")}
         ${ptdDiscipCell(r.warn, "Предупреждения")}
       </tr>`).join("")}</tbody></table>`
-    : `<div class="empty">${S.ptd.rows.length ? "Ничего не найдено — измените поиск или фильтр 🔍" : "Список состава пока пуст"}</div>`}</div>
+    : `<div class="empty">${S.ptd.rows.length ? "Ничего не найдено" : "Записей нет"}</div>`}</div>
   <div class="glass card hint">Данные подгружаются из Google Таблицы, отсортированы от старшего звания к младшему и кэшируются на 5 минут. Обновить вручную — кнопка «⟳ Обновить».</div>`;
 }
 
@@ -3707,7 +3707,7 @@ function renderLogsBody() {
         <td data-l="Изменение ранга">${logRankCell(r.oldR, r.newR)}</td>
         <td data-l="Причина" class="muted">${esc(r.why || "—")}</td>
       </tr>`).join("")}</tbody></table>`
-    : `<div class="empty">${S.logs.rows.length ? "Ничего не найдено — измените поиск или фильтр 🔍" : "Журнал пока пуст"}</div>`}</div>
+    : `<div class="empty">${S.logs.rows.length ? "Ничего не найдено" : "Записей нет"}</div>`}</div>
   ${pages > 1 || list.length !== S.logs.rows.length ? `<div class="glass card" style="display:flex;gap:10px;align-items:center;justify-content:center;flex-wrap:wrap">
     <button class="btn btn-sm" id="logsPrev" ${S.logs.page <= 1 ? "disabled" : ""}>← Назад</button>
     <span class="chip rank">Стр. ${S.logs.page} из ${pages}</span>
@@ -3782,7 +3782,7 @@ function viewAcademy() {
   <div class="glass table-wrap cardify">
     ${!S.academyLoaded ? skeletonRows(4, 4) : list.length ? `<table>
       <thead><tr><th>Направление</th><th>Кандидат</th><th>Уровень</th><th>Статус</th><th>Действия</th></tr></thead>
-      <tbody>${rows}</tbody></table>` : `<div class="empty">Заявок по этому фильтру нет 📥</div>`}
+      <tbody>${rows}</tbody></table>` : `<div class="empty">Заявок нет</div>`}
   </div>
   <div class="glass card hint">Анкеты приходят с публичной главной страницы по двум независимым формам — «🎓 Полицейская Академия» и «📄 Контрактная служба» (вкладка «🧾 Формы заявок»). Ответы сохраняются вместе со снимком формы, поэтому читаются даже после её изменения. Статус и комментарий проверяющего кандидат видит на главной по своему никнейму.</div>`;
 }
@@ -3967,7 +3967,7 @@ function acFieldCard(f, i, total) {
       </div>`).join("")}
       <button class="btn optadd" type="button" data-act="optadd">＋ Вариант</button>
     </div>` : ""}
-    ${sys ? `<span class="hint">Системное поле (${f.system === "nick" ? "никнейм" : "уровень"}) — удалить нельзя: по никнейму работают проверка статуса и блокировка дублей.</span>` : ""}
+    ${sys ? `<span class="hint">Системное поле — удалить нельзя.</span>` : ""}
   </div>`;
 }
 
@@ -4005,13 +4005,13 @@ function viewAcademyForm() {
       ${toggle("academy", "Академия")}
       ${toggle("contract", "Контрактная служба")}
     </div>
-    <div class="hint">Переключатели независимы и применяются сразу. Закрытое направление показывает на главной красный бейдж <b>ЗАКРЫТА</b> и плашку вместо формы, открытое — зелёный <b>ОТКРЫТА</b> и кнопку подачи заявления.</div>
+    <div class="hint">Переключатели применяются сразу.</div>
   </div>
   <div class="tabs" style="justify-content:flex-start">${kindTabs}</div>
   <div class="glass card" style="display:grid;gap:12px">
     <label class="field"><span>Заголовок формы · ${esc(APP_KIND[kind]?.label || kind)}</span><input id="acfTitle" value="${esc(f.title || "")}"></label>
     <label class="field"><span>Описание</span><textarea id="acfDesc" style="min-height:60px">${esc(f.description || "")}</textarea></label>
-    <div class="hint">Формы Академии и Контракта независимы: заголовок, описание и список вопросов правятся отдельно. Изменения сразу появятся на главной; ответы кандидатов сохраняются вместе со снимком формы и не теряются при её правках.</div>
+    <div class="hint">Формы Академии и Контракта правятся независимо.</div>
   </div>
   <div class="grid">${f.fields.map((fl, i) => acFieldCard(fl, i, f.fields.length)).join("")}</div>
   <div class="glass card">
@@ -4272,7 +4272,7 @@ function viewPrefixes() {
         <label class="check-row"><input type="checkbox" id="pfxShine" ${cur.shine ? "checked" : ""}> Переливающийся блик</label>
         <label class="check-row"><input type="checkbox" id="pfxPulse" ${cur.pulse ? "checked" : ""}> Пульсация свечения</label>
       </div>
-      <div class="hint">HD-стиль: матовая подложка в цвет роли, рамка 1px, внутренний блик и свечение не более ~18%. Блик срабатывает только при наведении — в покое интерфейс статичен. Применяется сразу: капсула профиля, «Состав отдела», «Состав и доступы», отчёты и модальные окна.</div>
+      <div class="hint">Матовая подложка в цвет роли, рамка 1px. Применяется к профилю, составу, отчётам и модальным окнам.</div>
     </div>
     <div class="glass card pfx-preview-card">
       <b>Живое превью</b>
@@ -4406,7 +4406,7 @@ const siteCard = (num, title, hint, body) => `
     <div class="sc-card-head">
       <div class="sc-title"><span class="sc-num">${String(num).padStart(2, "0")}</span><span>${esc(title)}</span></div>
     </div>
-    <p class="sc-sub">${esc(hint)}</p>
+    <p class="sc-sub">${esc(String(hint).replace(/^[A-Za-z][A-Za-z0-9 &/.«»-]*:\s*/, ""))}</p>
     ${body}
   </section>`;
 
@@ -4621,7 +4621,7 @@ const siteExtraSectionsHtml = (cur, tab = siteTab) => {
     siteCard(33, "Принудительное обновление интерфейса", "Config Version: пушит новую версию конфига всем открытым вкладкам.", `
       <div class="fb-toolbar">
         <button class="btn btn-sm" type="button" id="siteBumpVersion">⟳ Обновить у всех (v${esc(cur.config?.version || 1)})</button>
-        <span class="hint">Вкладки подтянут настройки без F5.</span>
+        <span class="hint">Настройки применяются без перезагрузки.</span>
       </div>`),
   ];
   const map = { design, interactive: inter, main, staff };
@@ -4682,7 +4682,7 @@ function viewSecurity() {
         <td data-l="Статус"><span class="chip ${r.status === "ok" ? "approved" : "rejected"}">${r.status === "ok" ? "Успешный вход" : "Неверный пароль"}</span></td>
         <td data-l="Устройство" class="muted" style="max-width:340px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(r.userAgent || "—")}</td>
       </tr>`).join("")}</tbody></table>`
-      : (S.securityLoaded ? `<div class="empty">Записей пока нет</div>` : skeletonRows(5, 5))}
+      : (S.securityLoaded ? `<div class="empty">Записей нет</div>` : skeletonRows(5, 5))}
   </div>
   <div class="glass card hint">Журнал входов: ник, логин, устройство (User-Agent), статус и точное время. Фиксируются успешные входы и попытки с неверным паролем.</div>`;
 }
@@ -4988,8 +4988,7 @@ function bindSite() {
   const reset = document.getElementById("siteReset");
   if (reset) reset.onclick = () => {
     openModal(`<h3>Сбросить всё к стандарту?</h3>
-      <p class="modal-sub">Дизайн, фон, частицы, тикер, режим ЧС, звуки, шапка, виджет сервера и тех. работы
-      вернутся к безопасным значениям по умолчанию. Действие применяется сразу для всех посетителей.</p>
+      <p class="modal-sub">Настройки вернутся к значениям по умолчанию для всех посетителей.</p>
       <div class="modal-actions">
         <button class="btn" type="button" data-close>Отмена</button>
         <button class="btn btn-bad" id="siteResetYes" type="button">Сбросить всё</button>
@@ -5071,7 +5070,7 @@ function viewPayroll() {
     <div class="glass table-wrap cardify">
       ${hist.length ? `<table>
         <thead><tr><th>Дата</th>${manage ? "<th>Сотрудник</th>" : ""}<th>Сумма</th><th>Основание</th></tr></thead>
-        <tbody>${histRows}</tbody></table>` : `<div class="empty">Операций пока нет 💫</div>`}
+        <tbody>${histRows}</tbody></table>` : `<div class="empty">Операций нет</div>`}
     </div>
   </div>`;
 }

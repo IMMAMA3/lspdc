@@ -153,7 +153,7 @@ function applyServerInfo(cfg) {
   if (info.forum) links.push(`<a class="btn btn-sm" href="${esc(info.forum)}" target="_blank" rel="noopener">Официальный форум</a>`);
   if (info.discord) links.push(`<a class="btn btn-sm" href="${esc(info.discord)}" target="_blank" rel="noopener">Discord</a>`);
   box.innerHTML = `<h3>📡 Информация о сервере и руководстве</h3>
-    <p class="muted" style="margin:-4px 0 4px">Актуальные контакты департамента на сервере Evolve RP · Saint-Louis.</p>
+    <p class="muted" style="margin:-4px 0 4px">Контакты департамента.</p>
     <div class="server-info-grid">
       ${row("IP сервера Evolve RP", info.ip)}
       ${row("Шериф LSPD", info.sheriff)}
@@ -393,9 +393,9 @@ function setupCard(root) {
     if (!box) return;
     box.classList.remove("hidden");
     box.innerHTML = `<b>Заявление отправлено ✅</b>
-      <span>Направление: <b>${esc(res.kindLabel || state.form?.kindLabel || "")}</b>. Игрок <b>${esc(res.nick)}</b> — заявка принята на рассмотрение.</span>
+      <span>Направление: <b>${esc(res.kindLabel || state.form?.kindLabel || "")}</b>. Заявка принята на рассмотрение.</span>
       <span class="code">${esc(res.code)}</span>
-      <span class="muted">Сохраните код заявки. Статус можно проверить ниже по никнейму — он обновится сразу после решения руководства PTD.</span>
+      <span class="muted">Сохраните код заявки.</span>
       <button class="btn btn-sm" type="button" data-role="again">Отправить ещё одну заявку</button>`;
     const again = box.querySelector('[data-role="again"]');
     if (again) again.onclick = async () => {
@@ -529,7 +529,7 @@ function appStatusHtml(a, idx) {
         Подана: ${fmt(a.createdAt)}${a.reviewedAt ? ` · Решение: ${fmt(a.reviewedAt)}` : ""}${a.reviewedBy ? ` · Проверил: ${esc(a.reviewedBy)}` : ""}
       </span>
       ${a.comment ? `<div class="comment"><b>Комментарий проверяющего:</b><br>${esc(a.comment)}</div>` : ""}
-      ${a.status === "pending" ? `<span class="hint">Заявка ещё рассматривается. Проверьте статус позже — решение появится здесь.</span>` : ""}
+      ${a.status === "pending" ? `<span class="hint">Заявка на рассмотрении.</span>` : ""}
       ${canBB ? `<div class="fb-toolbar" style="margin-top:4px">
         <button class="btn btn-sm" type="button" data-bb="${idx}">📋 Скопировать BB-код для форума</button>
       </div>` : ""}
