@@ -209,16 +209,37 @@ const POSITIONS = {
   developer:         { level: 99, title: "Developer" },
 };
 const PERM_LIST = [
-  ["can_submit_reports", "Сдача отчётов инструктора"],
+  ["can_submit_reports", "Сдача отчётов об экзаменах и лекциях"],
   ["can_view_own_reports", "Просмотр своих отчётов"],
   ["can_view_all_reports", "Просмотр всех отчётов отдела"],
-  ["can_review_reports", "Одобрение / отклонение отчётов"],
-  ["can_view_academy_apps", "Просмотр заявок (Академия и Контракт)"],
-  ["can_review_academy_apps", "Одобрение / отклонение заявок (Академия и Контракт)"],
-  ["can_edit_academy_form", "Настройка форм заявлений и приём (Академия и Контракт)"],
+  ["can_review_reports", "Одобрение и отклонение отчётов инструкторов"],
+  ["can_delete_reports", "Удаление отчётов из базы"],
+  ["can_use_exam_trainer", "Доступ к тренажёру экзамена"],
+  ["can_view_academy_apps", "Просмотр заявок в Академию и на Контракт"],
+  ["can_review_academy_apps", "Одобрение и отклонение заявок"],
+  ["can_delete_academy_apps", "Удаление заявок из базы"],
+  ["can_manage_feedback", "Просмотр и удаление жалоб/благодарностей"],
+  ["can_view_payouts", "Просмотр ведомости выплат и премий"],
+  ["can_mark_payouts_paid", "Отметка «Выплачено в игре»"],
+  ["can_view_roster", "Просмотр раздела «Состав отдела»"],
+  ["can_manage_users", "Назначение и изменение должностей"],
+  ["can_delete_users", "Удаление аккаунтов сотрудников"],
+  ["can_issue_warnings", "Выдача и снятие выговоров"],
+  ["can_view_audit_logs", "Просмотр общих логов действий отдела"],
+  ["can_view_security_logs", "Просмотр журнала входов и IP-аудита"],
+  ["can_manage_permissions", "Изменение матрицы «Права должностей»"],
+  ["can_manage_site_config", "Конфигуратор сайта и кастомные префиксы"],
+  ["can_edit_academy_form", "Настройка форм заявлений и приём"],
   ["can_view_logs", "Просмотр живых логов LSPD"],
-  ["can_manage_staff", "Управление составом (должности ниже своей)"],
-  ["can_issue_sanctions", "Выдача выговоров / санкций"],
+  ["can_manage_staff", "Управление составом (legacy)"],
+  ["can_issue_sanctions", "Выговоры / санкции (legacy)"],
+];
+/* Новые права: если в БД старая матрица — подставляем дефолты */
+const NEW_PERM_CLIENT = [
+  "can_delete_reports", "can_use_exam_trainer", "can_delete_academy_apps", "can_manage_feedback",
+  "can_view_payouts", "can_mark_payouts_paid", "can_view_roster", "can_manage_users",
+  "can_delete_users", "can_issue_warnings", "can_view_audit_logs", "can_view_security_logs",
+  "can_manage_permissions", "can_manage_site_config",
 ];
 const PERM_KEYS = PERM_LIST.map(p => p[0]);
 const DEFAULT_MATRIX = {
@@ -243,7 +264,12 @@ const normMatrix = m => {
   const out = {};
   for (const k of Object.keys(POSITIONS)) {
     if (k === "developer") continue;
-    const list = Array.isArray(src[k]) ? src[k] : (DEFAULT_MATRIX[k] || []);
+    const base = DEFAULT_MATRIX[k] || [];
+    const stored = Array.isArray(src[k]) ? src[k].map(String) : null;
+    /* Старая матрица без новых ключей → подставляем дефолты для новых прав */
+    const list = stored
+      ? (NEW_PERM_CLIENT.some(p => stored.includes(p)) ? stored : [...stored, ...base.filter(p => NEW_PERM_CLIENT.includes(p))])
+      : base;
     out[k] = PERM_KEYS.filter(p => list.includes(p));
   }
   return out;
@@ -282,20 +308,26 @@ const isInst = () => posLevel() < 4;
 const canManagePos = u => {
   if (!u || u.id === myId()) return false;
   if (isDev()) return true;
-  if (!can("can_manage_staff")) return false;
+  if (!(can("can_manage_users") || can("can_manage_staff"))) return false;
   if (positionOf(u) === "developer") return false;
   return posLevel(u) < posLevel();
 };
-/* Полное удаление записей: Developer (99) и Curator of PTD (7) */
-const canDeleteRecords = () => !!S.profile && (isDev() || positionOf(S.profile) === "curator");
+/* Полное удаление записей: права матрицы (Developer — всегда) */
+const hasPermission = key => !!S.profile && can(key);
+const canDeleteReports = () => isDev() || hasPermission("can_delete_reports");
+const canDeleteApps = () => isDev() || hasPermission("can_delete_academy_apps");
+const canDeleteRecords = () => canDeleteReports() || canDeleteApps() || hasPermission("can_manage_feedback");
+const canManageFeedback = () => isDev() || hasPermission("can_manage_feedback");
+const canViewSecurity = () => isDev() || hasPermission("can_view_security_logs");
+const canUseTrainer = () => isDev() || hasPermission("can_use_exam_trainer");
 const TRASH_SVG = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
   + '<path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>'
   + '<line x1="10" x2="10" y1="11" y2="17"/><line x1="14" x2="14" y1="11" y2="17"/></svg>';
 const btnTrashHtml = (attrs, title) =>
   `<button class="btn btn-sm btn-ghost btn-icon btn-trash" ${attrs} title="${esc(title)}" aria-label="${esc(title)}">${TRASH_SVG}</button>`;
 
-/* Ведомость выплат: Commander of PTD (ур. 5) и выше */
-const canMarkPayout = () => !!S.profile && (isDev() || posLevel() >= 5);
+/* Ведомость выплат: по праву «Отметка Выплачено в игре» */
+const canMarkPayout = () => isDev() || hasPermission("can_mark_payouts_paid");
 
 /* Радар неактива: последняя активность = отчёт или дата создания аккаунта */
 const ACTIVE_DAYS = 5;
@@ -348,7 +380,8 @@ function payoutSummaryHtml() {
 
 /* Удаление записи из Supabase + мгновенное удаление со экрана */
 async function deleteRecord(which, id, appKind = "") {
-  if (!canDeleteRecords()) { toast("Удалять записи может только Developer или Curator of PTD", "bad"); return; }
+  const allowed = which === "reports" ? canDeleteReports() : canDeleteApps();
+  if (!allowed) { toast("Недостаточно прав для удаления этой записи", "bad"); return; }
   if (!id) return;
   if (typeof confirm === "function" && !confirm("Удалить запись навсегда из базы?")) return;
   try {
@@ -1653,14 +1686,14 @@ function navGroups() {
     {
       id: "g-admin", label: "Управление", icon: "users",
       items: [
-        isDev() || legacyCan("create_instructors") || can("can_manage_staff")
+        isDev() || legacyCan("create_instructors") || can("can_manage_users") || can("can_manage_staff") || can("can_delete_users")
           ? { id: "users", label: "Состав и доступы", icon: "users" } : null,
-        (isDev() || positionOf(S.profile) === "curator")
+        canViewSecurity()
           ? { id: "security", label: "Безопасность и входы", icon: "rbac" } : null,
-        { id: "trainer", label: "Тренажёр экзамена", icon: "cap" },
-        (isDev() || posLevel() >= 5) ? { id: "feedback", label: "Обращения", icon: "eye" } : null,
-        isDev() ? { id: "rbac", label: "Права должностей", icon: "rbac" } : null,
-        isDev() ? { id: "prefixes", label: "Дизайн префиксов", icon: "palette" } : null,
+        {canUseTrainer() ? { id: "trainer", label: "Тренажёр экзамена", icon: "cap" } : null,
+        canManageFeedback() ? { id: "feedback", label: "Обращения", icon: "eye" } : null,
+        isDev() || can("can_manage_permissions") ? { id: "rbac", label: "Права должностей", icon: "rbac" } : null,
+        isDev() || can("can_manage_site_config") ? { id: "prefixes", label: "Дизайн префиксов", icon: "palette" } : null,
         isDev() ? { id: "site", label: "Конфигуратор сайта", icon: "settings" } : null,
       ],
     },
@@ -2187,7 +2220,7 @@ const statsCardHtml = (title, st) => `<div class="glass card stats-card">
    Обращения на главной (жалобы и благодарности) — Commander+
    ============================================================ */
 function viewFeedback() {
-  if (!canMarkPayout()) {
+  if (!canManageFeedback()) {
     return `<div class="page-head"><h2 class="grad-text">📨 Обращения</h2></div>
       <div class="glass empty">Раздел доступен Commander of PTD и выше.</div>`;
   }
@@ -2297,7 +2330,7 @@ function viewReports() {
       <td data-l="Статус">${statusChip(r.status)}</td>
       <td><div class="fb-toolbar">
         <button class="btn btn-sm" data-view-r="${r.id}">Просмотр</button>
-        ${canDeleteRecords() ? btnTrashHtml(`data-del-r="${esc(r.id)}"`, "Удалить отчёт навсегда") : ""}
+        ${canDeleteReports() ? btnTrashHtml(`data-del-r="${esc(r.id)}"`, "Удалить отчёт навсегда") : ""}
         ${legacyCan("edit_reports") && !(isMyReport(r) && isInst()) ? `<button class="btn btn-sm" data-edit-r="${r.id}">✏️</button>` : ""}
         ${can("can_review_reports") && r.status === "pending" && !(isMyReport(r) && isInst()) ? `
           <button class="btn btn-sm btn-ok" data-approve-r="${r.id}">Одобрить</button>
@@ -2469,7 +2502,7 @@ function openReview(id, editMode, approveMode = false, rejectMode = false) {
       </div>` : (r.comment && r.status !== "pending" ? `<div class="review-box" style="margin-top:14px">
         <label class="field"><span>Комментарий проверяющего</span><textarea disabled>${esc(r.comment)}</textarea></label></div>` : "")}
     <div class="modal-actions">
-      ${canDeleteRecords() ? btnTrashHtml('id="delReport"', "Удалить отчёт навсегда") : ""}
+      ${canDeleteReports() ? btnTrashHtml('id="delReport"', "Удалить отчёт навсегда") : ""}
       <button class="btn btn-ghost" data-close>Закрыть</button>
       ${editable ? `<button class="btn btn-primary shine" id="saveEdit">Сохранить изменения</button>` : ""}
       ${review ? `<button class="btn ${rejectMode ? "btn-bad" : "btn-ok"}" id="doReview">${rejectMode ? "Отклонить" : "Одобрить"}</button>` : ""}
@@ -2674,7 +2707,7 @@ function viewUsers() {
     .filter(([k, v]) => isDev() || (k !== "developer" && v.level < myLvl))
     .map(([k, v]) => `<option value="${k}" ${k === "student" ? "selected" : ""}>${esc(v.title)} · ур. ${v.level}</option>`)
     .join("");
-  const canCreate = isDev() || legacyCan("create_instructors") || can("can_manage_staff");
+  const canCreate = isDev() || legacyCan("create_instructors") || can("can_manage_users") || can("can_manage_staff");
   return `
   <div class="page-head"><h2 class="grad-text">👥 Состав и доступы</h2>
     ${posBadge(S.profile)}
@@ -2740,7 +2773,7 @@ function usersTableHtml() {
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8"
                stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>
         </button>` : ""}
-        ${u.id !== myId() ? `<button class="tbl-act danger" data-del-u="${esc(u.id)}" title="Удалить аккаунт" aria-label="Удалить аккаунт">
+        ${u.id !== myId() && (isDev() || can("can_delete_users") || can("can_manage_users") || can("can_manage_staff")) ? `<button class="tbl-act danger" data-del-u="${esc(u.id)}" title="Удалить аккаунт" aria-label="Удалить аккаунт">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8"
                stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><line x1="10" x2="10" y1="11" y2="17"/><line x1="14" x2="14" y1="11" y2="17"/></svg>
         </button>` : `<span class="muted" style="font-size:12px">это вы</span>`}
@@ -3604,7 +3637,7 @@ function viewAcademy() {
       <td data-l="Статус">${acadStatusChip(a.status)}</td>
       <td><div class="fb-toolbar">
         <button class="btn btn-sm" data-acad-view="${esc(a.id)}" data-acad-kind="${kind}">Анкета</button>
-        ${canDeleteRecords() ? btnTrashHtml(`data-del-a="${esc(a.id)}" data-del-kind="${kind}"`, "Удалить заявку навсегда") : ""}
+        ${canDeleteApps() ? btnTrashHtml(`data-del-a="${esc(a.id)}" data-del-kind="${kind}"`, "Удалить заявку навсегда") : ""}
         ${canReview && a.status === "pending" ? `
           <button class="btn btn-sm btn-ok" data-acad-ok="${esc(a.id)}" data-acad-kind="${kind}">Одобрить</button>
           <button class="btn btn-sm btn-bad" data-acad-no="${esc(a.id)}" data-acad-kind="${kind}">Отклонить</button>` : ""}
@@ -3699,7 +3732,7 @@ function openAcademyReview(id, mode = "", kind = "") {
         <label class="field"><span>Комментарий проверяющего (${esc(a.reviewedBy || "—")})</span><textarea disabled>${esc(a.comment)}</textarea></label></div>` : "")}
     <div class="modal-actions">
       ${appKind === "contract" ? `<button class="btn btn-ghost" id="acadBB" title="Готовый BB-код для форума">📋 BB-код</button>` : ""}
-      ${canDeleteRecords() ? btnTrashHtml('id="delAcad"', "Удалить заявку навсегда") : ""}
+      ${canDeleteApps() ? btnTrashHtml('id="delAcad"', "Удалить заявку навсегда") : ""}
       <button class="btn btn-ghost" data-close>Закрыть</button>
       ${(accept || reject) ? `<button class="btn ${reject ? "btn-bad" : "btn-ok"}" id="acadDo">${reject ? "Отклонить" : "Одобрить"}</button>` : ""}
     </div>`);
@@ -4502,7 +4535,7 @@ function sitePreviewHtml() {
    Безопасность и входы (Developer / Curator of PTD)
    ============================================================ */
 function viewSecurity() {
-  if (!canDeleteRecords()) {
+  if (!canViewSecurity()) {
     return `<div class="page-head"><h2 class="grad-text">🛡 Безопасность и входы</h2></div>
       <div class="glass empty">Раздел доступен Developer и Curator of PTD.</div>`;
   }
@@ -4545,7 +4578,7 @@ async function loadSecurityLogs() {
 }
 
 function viewSite() {
-  if (!isDev())
+  if (!(isDev() || can("can_manage_site_config")))
     return `<div class="page-head"><h2 class="grad-text">⚙️ Конфигуратор сайта</h2></div>
       <div class="glass empty">Раздел доступен только Developer.</div>`;
   const cur = siteDraftInit();
