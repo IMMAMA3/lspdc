@@ -48,11 +48,13 @@ lib/
   rbac.ts            7 должностей PTD + Developer, матрица прав
   security.ts        scrypt-пароли, бессрочная HMAC-сессия, капча
   forms.ts           формы (отчёт, Академия, Контракт) и валидация ответов
+  siteConfig.ts      конфигуратор сайта: схема, дефолты и нормализация
   view.ts            строки БД → объекты для интерфейса
   http.ts            адаптер Vercel Functions (Node и Web) + no-store
   apiResult.ts       единый формат ответа и коды ошибок
   text.ts, types.ts  нормализация строк, типы таблиц
-app.js, landing.js, bbcode.js, config.js, index.html, ptd/index.html, setup.html
+app.js, landing.js, bbcode.js, config.js, site-theme.js,
+index.html, ptd/index.html, setup.html
 supabase/schema.sql  схема БД (выполнить один раз в SQL Editor)
 scripts/             локальные проверки (импорты, self-test на in-memory БД)
 ```
@@ -166,7 +168,9 @@ ESM-JS при CommonJS-пакете → `SyntaxError: Cannot use import statemen
 | `rbacGet`, `rbacSave` | матрица прав | чтение — вход, запись — Developer |
 | `migrateRbac` | приведение ролей к 7 должностям | Developer |
 | `prefixesGet`, `prefixesSave` | дизайн префиксов (бейджей) должностей | чтение — вход, запись — Developer |
-| `academyFormGet` | публичные формы (Академия + Контракт) | — |
+| `siteConfigGet` | конфигуратор сайта (тема, фон, тикер, ЧС, тех. работы) | — |
+| `siteConfigSave` | сохранение конфигуратора, `reset: true` — сброс к стандарту | Developer |
+| `academyFormGet` | публичные формы (Академия + Контракт) + `site` (конфигурация сайта) | — |
 | `academyCaptcha` | контрольный вопрос с HMAC-подписью | — |
 | `academyApply` | отправка заявки | — |
 | `academyStatus` | статус заявки по никнейму | — |
@@ -201,7 +205,7 @@ curl -X POST https://lspdc.vercel.app/api/auth/logout
 | `role_permissions` | `role`, `permissions` (jsonb-массив), `updated_at` |
 | `reports` | `id`, `author_id`, `author_nickname`, `type`, `content` (`{answers, formSnapshot}`), `status`, `reviewer_nickname`, `review_comment`, `payout`, `created_at`, `reviewed_at` |
 | `applications` | `id`, `app_type` (`academy`/`contract`), `nickname`, `nickname_norm`, `level`, `answers`, `form_snapshot`, `status`, `reviewer_nickname`, `review_comment`, `ip_hash`, `code`, `created_at`, `reviewed_at` |
-| `app_settings` | `key` (`report_form`, `academy_form`, `contract_form`, `payouts`, `integrations`, `setup`, `role_prefixes`), `value`, `updated_at` |
+| `app_settings` | `key` (`report_form`, `academy_form`, `contract_form`, `payouts`, `integrations`, `setup`, `role_prefixes`, `site_config`), `value`, `updated_at` |
 | `balances` | `user_id`, `amount` |
 | `history` | `id`, `user_id`, `user_name`, `amount`, `type`, `reason`, `at`, `by` |
 | `rate_limits` | `key`, `at` — кулдаун публичных заявок (10 минут) |
@@ -260,6 +264,46 @@ curl -X POST https://lspdc.vercel.app/api/auth/logout
 символы остаются резкими. Блик (`shine`) срабатывает **один раз при наведении**: в покое
 интерфейс статичен (бесконечная пульсация `pulse` отключена, класс сохранён для совместимости).
 Палитра раздела — Eye-Comfort Dark: фон `#111318` / панели `#161922`, текст `#E2E8F0`.
+
+### Конфигуратор сайта (`/ptd/site`, только Developer)
+
+Вкладка **«Конфигуратор сайта»** (`/ptd/site`, уровень 99) — эксклюзивная панель
+Dev Settings. Настройки лежат единым JSON-объектом в `app_settings` под ключом
+`site_config` и нормализуются на сервере (`lib/siteConfig.ts`), поэтому битый
+цвет, чужая ссылка или слишком длинный текст в базу не попадут. Если записи нет,
+`siteConfigGet` сам отдаёт безопасные значения по умолчанию.
+
+| № | Настройка | Что меняет |
+|---|---|---|
+| 1 | Accent Theme Engine | акцент темы пресетами (`#3B82F6`, `#10B981`, `#8B5CF6`, `#F59E0B`, `#EF4444`) или своим HEX; кнопки, рамки, вкладки и индикаторы |
+| 2 | Background FX | матовый графит, тактическая сетка, точечная матрица, радиальное свечение сверху |
+| 3 | Weather & Particles | выключено / зимний снег / тактические искры-пыль (только CSS, без canvas) |
+| 4 | Announcement Ticker | бегущая строка на главной и в `/ptd`, цвета «синий / жёлтый / красный» |
+| 5 | Code Red / Lockdown | пульсирующий `CODE RED // TACTICAL ALERT` в шапке, красная рамка экрана, уведомление о ЧС на главной |
+| 6 | Motion & Glass | «Строгий» (Zero Motion), «Сбалансированный», «Ультра-стекло» |
+| 7 | Brand & Header | текст логотипа, подзаголовок сервера и текст кнопки входа `LSPD OS` |
+| 8 | UI Sound FX | мастер-тумблер + клик, уведомление о новой заявке/отчёте и звук входа (Web Audio API, без `.mp3`) |
+| 9 | Сервер и руководство | IP Evolve RP, Шериф LSPD, Куратор и Командир PTD, форум и Discord — виджет на главной |
+| 10 | Maintenance Mode | закрывает портал экраном `LSPD OS // SYSTEM MAINTENANCE` (причина + таймер); Developer и, по желанию, Curator of PTD сохраняют доступ к `/ptd` |
+
+Как это устроено:
+
+* **Одна загрузка при старте.** `/ptd` делает один `siteConfigGet` до входа
+  (тема экрана логина), дальше конфигурация приходит внутри снимка `sync` — без
+  отдельных циклов запросов. Главная получает её вместе с формами в
+  `academyFormGet` (поле `site`).
+* **CSS-переменные на корне.** `site-theme.js` выставляет `--accent-color`,
+  `--accent-strong`, `--accent-soft`, `--accent-line`, `--accent-glow`,
+  `--accent-rgb` и атрибуты `data-bg` / `data-motion` на `<html>`. Ни вёрстка,
+  ни шрифты не меняются — перекрашиваются только акцентные элементы.
+* **Живое превью.** Правки в панели применяются мгновенно, но не сохраняются,
+  пока не нажата «Сохранить конфигурацию»; уход из раздела возвращает
+  сохранённый дизайн. Во время редактирования снимок `sync` не затирает черновик.
+* **Защита от поломки.** «Сбросить всё к стандарту» через `siteConfigSave`
+  (`reset: true`) записывает дефолты и сразу применяет их ко всем страницам.
+* **Тех. работы.** Обычные роли видят только экран обслуживания (навигация и
+  данные кабинета скрыты), Developer всегда работает, Curator of PTD — если
+  включён тумблер «Пускать Curator of PTD».
 
 ### Раздел «Состав отдела» (`/ptd/roster`)
 

@@ -10,6 +10,11 @@
 
 import { appConfig } from "./config.js";
 import { buildContractBB, copyToClipboard } from "./bbcode.js";
+import {
+  SITE_DEFAULTS, SITE_ACCENTS, SITE_BACKGROUNDS, SITE_PARTICLES, SITE_MOTIONS, SITE_TICKER_COLORS, SITE_LIMITS,
+  normSiteConfig, applyTheme, applyParticles, renderTicker, brandLogoShort, brandSubtitle, createUiSounds,
+  accentPalette, maintenanceMarkup, tickCountdowns, hexOf,
+} from "./site-theme.js";
 
 const SESSION_KEY = "lspd_session_v2";
 
@@ -131,6 +136,9 @@ const S = {
   acForms: { academy: null, contract: null }, // две независимые формы заявлений (конструктор)
   rbac: null,     // метаданные RBAC от сервера (positions/perms)
   prefixes: null, // дизайн префиксов (бейджей) должностей из app_settings
+  siteConfig: normSiteConfig(SITE_DEFAULTS), // конфигуратор сайта (app_settings → site_config)
+  siteLoaded: false, // конфигурация получена с сервера
+  soundSeen: null,   // счётчики «новых» заявок/отчётов для звука уведомления
 };
 
 const uid = () => (crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).slice(2) + Date.now().toString(36));
@@ -451,6 +459,129 @@ async function loadPrefixes() {
   }
   return S.prefixes;
 }
+
+/* ============================================================
+   Конфигуратор сайта (Dev Settings) — app_settings → site_config
+   ============================================================
+   Тема, фон, частицы, тикер, режим ЧС, анимации, шапка, звуки,
+   виджет сервера и тех. работы. Читается при старте (siteConfigGet),
+   приходит в снимке `sync` и применяется мгновенно через CSS-переменные. */
+const sounds = createUiSounds(() => (S.view === "site" && siteDraft) || S.siteConfig || SITE_DEFAULTS);
+
+function setText(id, text) {
+  const el = document.getElementById(id);
+  if (el) el.textContent = text;
+}
+
+/* Шапка и логотип: на странице входа и в кабинете */
+function applyBranding(cfg) {
+  const logo = brandLogoShort(cfg.brand.logo);
+  const sub = brandSubtitle(cfg.brand.subtitle);
+  setText("brandLogo", logo);
+  setText("brandSub", sub);
+  setText("authBrandLogo", logo);
+  setText("authBrandSub", sub);
+}
+
+/* Пульсирующий статус CODE RED в шапке + красная тактическая рамка */
+function applyStatus(cfg) {
+  const bar = document.getElementById("osStatus");
+  const body = typeof document !== "undefined" ? document.body : null;
+  if (body && body.classList) body.classList.toggle("lockdown", !!cfg.lockdown);
+  if (!bar) return;
+  if (!cfg.lockdown) {
+    if ("hidden" in bar) bar.hidden = true;
+    bar.className = "os-status";
+    bar.innerHTML = "";
+    return;
+  }
+  if ("hidden" in bar) bar.hidden = false;
+  bar.className = "os-status code-red";
+  bar.innerHTML =
+    `<span class="os-status-dot"></span>` +
+    `<span class="os-status-text">CODE RED <span class="sep">//</span> TACTICAL ALERT</span>`;
+}
+
+/* Бегущая строка объявлений (над контентом кабинета) */
+function applyTickerBar(cfg) {
+  renderTicker(document.getElementById("siteTicker"), cfg);
+}
+
+/* Тех. работы: Developer (и при желании Curator of PTD) работают дальше */
+function maintenanceBlocked(cfg = S.siteConfig) {
+  const config = cfg || SITE_DEFAULTS;
+  if (!config.maintenance?.enabled) return false;
+  const position = positionOf(S.profile);
+  if (position === "developer") return false;
+  if (config.maintenance.allowCurator && position === "curator") return false;
+  return true;
+}
+
+let siteCountdownTimer = null;
+function syncCountdownTimer() {
+  const need = S.inApp && maintenanceBlocked() && !!S.siteConfig.maintenance.until;
+  if (need && !siteCountdownTimer) {
+    siteCountdownTimer = setInterval(() => tickCountdowns(document), 1000);
+  } else if (!need && siteCountdownTimer) {
+    clearInterval(siteCountdownTimer);
+    siteCountdownTimer = null;
+  }
+}
+
+/* Визуальная часть — тема, фон, частицы, шапка, тикер, статус */
+function applyVisuals(cfg) {
+  try { applyTheme(cfg); } catch { /* тема не должна ломать интерфейс */ }
+  try { applyParticles(cfg); } catch { /* частицы необязательны */ }
+  applyBranding(cfg);
+  applyStatus(cfg);
+  applyTickerBar(cfg);
+  syncCountdownTimer();
+}
+
+/* Сохранённая конфигурация: применяется целиком (после save/sync/старта) */
+function applySiteConfig(raw, { rerender = true } = {}) {
+  const prev = S.siteConfig || SITE_DEFAULTS;
+  const cfg = normSiteConfig(raw);
+  S.siteConfig = cfg;
+  S.siteLoaded = true;
+  applyVisuals(cfg);
+  if (!S.inApp || !rerender) return;
+  const maintenanceChanged = maintenanceBlocked(prev) !== maintenanceBlocked(cfg);
+  const lockdownChanged = !!prev.lockdown !== !!cfg.lockdown;
+  if (maintenanceChanged) {
+    renderNav();
+    renderView();
+  } else if (lockdownChanged) {
+    renderNav();
+    safeRenderView();
+  }
+}
+
+/* Живое превью из панели: визуально применяем черновик, не сохраняя его */
+function previewSiteConfig(cfg) {
+  applyVisuals(normSiteConfig(cfg));
+}
+
+/* Загрузка конфигурации при старте (одна операция, без циклов) */
+async function loadSiteConfig() {
+  try {
+    const res = await dbCall({ op: "siteConfigGet" }, { timeout: 9000, retries: 1 });
+    if (res?.config) applySiteConfig(res.config);
+  } catch (e) {
+    console.error("Конфигуратор сайта:", e?.code || e?.message || e);
+  }
+  return S.siteConfig;
+}
+
+/* Звук уведомления: выросло число заявок/отчётов «на рассмотрении» */
+function maybeNotifyNew() {
+  const pendingApps = Array.isArray(S.academy) ? S.academy.filter(a => a.status === "pending").length : 0;
+  const pendingReports = (S.reports || []).filter(r => r.status === "pending").length;
+  const prev = S.soundSeen;
+  S.soundSeen = { apps: pendingApps, reports: pendingReports };
+  if (!prev) return; // первый снимок — просто запоминаем
+  if (pendingApps > prev.apps || pendingReports > prev.reports) sounds.notify();
+}
 /* Варианты поля (options) — только непустые строки, без дублей */
 const fieldOptions = f => {
   const seen = new Set();
@@ -567,6 +698,8 @@ function initAuth() {
       S.authFailures = 0;
 
       toast(`Добро пожаловать, ${profile.nickname || profile.name}!`, "ok");
+      sounds.unlock();
+      sounds.login();                   // звук входа в LSPD OS (если включён)
       enterApp();                       // интерфейс рисуем из уже полученного профиля
       startPolling({ delay: 400 });     // данные — следующим тиком, не в том же кадре
     } catch (ex) {
@@ -634,6 +767,10 @@ function doLogout() {
   S.authFailures = 0;
   S.authGraceUntil = 0;
   S.view = "dash"; // экран входа живёт по адресу /ptd
+  // Несохранённое превью конфигуратора не переносим на экран входа
+  siteDraft = null;
+  siteDirty = false;
+  applyVisuals(S.siteConfig);
   localStorage.removeItem(SESSION_KEY);
   syncUrl(true);
   showAuth();
@@ -712,7 +849,7 @@ const editingGuard = () => {
   return false;
 };
 // Экраны с формами: полный рендер запрещён всегда (только точечные обновления списков)
-const isFormView = () => ["fill", "users", "builder", "payroll", "academy_form", "rbac", "prefixes", "roster"].includes(S.view);
+const isFormView = () => ["fill", "users", "builder", "payroll", "academy_form", "rbac", "prefixes", "roster", "site"].includes(S.view);
 // Перерисовать вью, только если это не собьёт ввод пользователя
 const safeRenderView = () => {
   if (!S.inApp || isFormView() || editingGuard()) return;
@@ -782,6 +919,10 @@ const applySync = data => {
   if (Array.isArray(data.academy)) { S.academy = data.academy; S.academyLoaded = true; }
   // Дизайн префиксов (бейджей) должностей — применяется к шапке и таблицам
   if (data.prefixes) applyPrefixes(data.prefixes);
+  // Конфигуратор сайта: тема, тикер, режим ЧС и тех. работы.
+  // Пока Developer редактирует черновик — серверный снимок его не затирает.
+  if (data.siteConfig && !(S.view === "site" && siteDirty)) applySiteConfig(data.siteConfig);
+  maybeNotifyNew(); // тихий звук, если появились новые заявки/отчёты
   if (!S.form && isDev()) {
     dbCall({ op: "set", col: "form", id: "current", data: defaultForm() })
       .catch(e => console.error("Не удалось создать форму по умолчанию:", e));
@@ -874,7 +1015,7 @@ const PTD_BASE = (() => {
   const i = p.indexOf("/ptd");
   return i >= 0 ? p.slice(0, i) + "/ptd" : "/ptd";
 })();
-const VIEWS_URL = ["dash", "reports", "fill", "payroll", "staff", "roster", "logs", "cadets", "builder", "users", "academy", "academy_form", "rbac", "prefixes"];
+const VIEWS_URL = ["dash", "reports", "fill", "payroll", "staff", "roster", "logs", "cadets", "builder", "users", "academy", "academy_form", "rbac", "prefixes", "site"];
 
 function viewFromUrl() {
   const p = String(location.pathname || "");
@@ -887,6 +1028,12 @@ function syncUrl(replace = false) {
 }
 // Переход на раздел: состояние + URL + отрисовка (единая точка для всех кнопок)
 function go(view) {
+  // Уходим из конфигуратора без сохранения — возвращаем сохранённый дизайн
+  if (S.view === "site" && view !== "site" && siteDraft) {
+    siteDraft = null;
+    siteDirty = false;
+    applyVisuals(S.siteConfig);
+  }
   S.view = view;
   window.scrollTo({ top: 0 });
   syncUrl();
@@ -895,7 +1042,14 @@ function go(view) {
 }
 window.addEventListener("popstate", () => {
   if (!S.inApp) return;
-  S.view = viewFromUrl();
+  const next = viewFromUrl();
+  // «Назад» из конфигуратора: несохранённое превью откатываем к сохранённому
+  if (S.view === "site" && next !== "site" && siteDraft) {
+    siteDraft = null;
+    siteDirty = false;
+    applyVisuals(S.siteConfig);
+  }
+  S.view = next;
   renderNav();
   renderView();
 });
@@ -920,6 +1074,7 @@ const NAV_ICONS = {
   users: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.9"/><path d="M16 3.1a4 4 0 0 1 0 7.8"/>',
   rbac: '<path d="M2.6 17.4A2 2 0 0 0 2 18.8V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.2a2 2 0 0 0 1.4-.6l.8-.8a6.5 6.5 0 1 0-4-4z"/><circle cx="16.5" cy="7.5" r=".5" fill="currentColor"/>',
   palette: '<circle cx="13.5" cy="6.5" r=".5" fill="currentColor"/><circle cx="17.5" cy="10.5" r=".5" fill="currentColor"/><circle cx="8.5" cy="7.5" r=".5" fill="currentColor"/><circle cx="6.5" cy="12.5" r=".5" fill="currentColor"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.93 0 1.65-.75 1.65-1.69 0-.44-.18-.83-.44-1.12-.29-.29-.44-.65-.44-1.13a1.64 1.64 0 0 1 1.67-1.67h2c3.05 0 5.55-2.5 5.55-5.55C21.97 6.01 17.46 2 12 2z"/>',
+  settings: '<path d="M20 7h-9"/><path d="M14 17H5"/><circle cx="17" cy="17" r="3"/><circle cx="7" cy="7" r="3"/>',
   chevron: '<path d="m6 9 6 6 6-6"/>',
 };
 
@@ -929,6 +1084,7 @@ const navIcon = (name, cls = "nav-ico") =>
 /* 5 смысловых групп. Пункты и сами группы фильтруются правами:
    если в группе не осталось доступных разделов — она не показывается. */
 function navGroups() {
+  if (maintenanceBlocked()) return []; // тех. работы: обычные роли видят только экран обслуживания
   const groups = [
     {
       id: "g-dash", label: "Обзор", icon: "dashboard",
@@ -967,6 +1123,7 @@ function navGroups() {
           ? { id: "users", label: "Состав и доступы", icon: "users" } : null,
         isDev() ? { id: "rbac", label: "Права должностей", icon: "rbac" } : null,
         isDev() ? { id: "prefixes", label: "Дизайн префиксов", icon: "palette" } : null,
+        isDev() ? { id: "site", label: "Конфигуратор сайта", icon: "settings" } : null,
       ],
     },
   ];
@@ -1110,6 +1267,8 @@ function renderView() {
   const v = document.getElementById("views");
   v.className = "content view-anim";
   try {
+    // Тех. работы: обычные роли не видят содержимое кабинета вообще
+    if (maintenanceBlocked()) { v.innerHTML = viewMaintenance(); return; }
     if (S.view === "dash")     { v.innerHTML = viewDash(); bindDash(); }
     if (S.view === "reports")  { v.innerHTML = viewReports(); bindReports(); }
     if (S.view === "fill")     { v.innerHTML = viewFill(); bindFill(); }
@@ -1124,6 +1283,7 @@ function renderView() {
     if (S.view === "academy_form") { v.innerHTML = viewAcademyForm(); bindAcademyForm(); }
     if (S.view === "rbac")     { v.innerHTML = viewRbac(); bindRbac(); }
     if (S.view === "prefixes") { v.innerHTML = viewPrefixes(); bindPrefixes(); }
+    if (S.view === "site")     { v.innerHTML = viewSite(); bindSite(); }
   } catch (ex) {
     /* Ошибка рендера одного раздела не должна выглядеть как «кнопка не работает» */
     console.error("Рендер раздела «" + S.view + "»:", ex);
@@ -1132,6 +1292,11 @@ function renderView() {
       Обновите страницу (F5). Если ошибка повторяется — сообщите Developer.</div>`;
   }
 }
+/* ---------- Технические работы: экран для обычных ролей ---------- */
+function viewMaintenance() {
+  return `<div class="site-maintenance-inline">${maintenanceMarkup(S.siteConfig, { loginHref: "", inline: true })}</div>`;
+}
+
 /* ---------- Статусы / роутер-хелперы ---------- */
 const STATUS_RU = { pending: "На рассмотрении", approved: "Одобрен", rejected: "Отклонён" };
 const statusChip = s => `<span class="chip ${s}">● ${STATUS_RU[s] || s}</span>`;
@@ -1218,6 +1383,11 @@ function viewDash() {
     <h2 class="grad-text">Привет, ${esc(S.profile.name)}! 👋</h2>
     ${posBadge(S.profile)}
   </div>
+  ${S.siteConfig.lockdown ? `<div class="lockdown-banner">
+    <span class="lockdown-banner-dot"></span>
+    <b>CODE RED // TACTICAL ALERT</b>
+    <span>В Лос-Сантосе действует режим повышенной готовности. Соблюдайте тактический протокол и следите за указаниями руководства.</span>
+  </div>` : ""}
   <div class="grid grid-3">
     <div class="glass stat"><span class="ico">🗂</span><b>${s.total}</b><span>${scope}${S.reportsLoaded ? "" : " <span class='muted' style='font-size:11px'>(по кешу)</span>"}</span></div>
     <div class="glass stat"><span class="ico">⏳</span><b>${s.pending}</b><span>На рассмотрении</span></div>
@@ -3140,6 +3310,355 @@ function bindPrefixes() {
   };
 }
 
+/* ============================================================
+   Вкладка «Конфигуратор сайта» (Dev Settings) — только Developer
+   ============================================================
+   Единый JSON app_settings → site_config. Все правки применяются
+   мгновенно (живое превью) и сохраняются кнопкой; сброс возвращает
+   безопасные значения по умолчанию. */
+let siteDraft = null;
+let siteDirty = false;
+
+const siteDraftInit = () => {
+  if (!siteDraft) siteDraft = normSiteConfig(S.siteConfig);
+  return siteDraft;
+};
+const sitePresetKey = hex =>
+  SITE_ACCENTS.find(preset => preset.color.toUpperCase() === String(hex || "").toUpperCase())?.key || "custom";
+
+const siteCard = (num, title, hint, body) => `
+  <section class="glass card sc-card">
+    <div class="sc-card-head">
+      <div class="sc-title"><span class="sc-num">${String(num).padStart(2, "0")}</span><span>${esc(title)}</span></div>
+    </div>
+    <p class="sc-sub">${esc(hint)}</p>
+    ${body}
+  </section>`;
+
+const siteSeg = (attr, options, current) => `<div class="sc-seg">${options.map(o => `
+  <button type="button" class="sc-seg-btn ${current === o.key ? "active" : ""}" data-${attr}="${o.key}">
+    <b>${esc(o.label)}</b><span>${esc(o.hint || "")}</span>
+  </button>`).join("")}</div>`;
+
+const siteSwitch = (id, checked, title, hint = "") => `
+  <label class="sc-toggle" for="${id}">
+    <span class="sc-toggle-text"><b>${esc(title)}</b>${hint ? `<span>${esc(hint)}</span>` : ""}</span>
+    <span class="sc-switch"><input type="checkbox" id="${id}" ${checked ? "checked" : ""}><i></i></span>
+  </label>`;
+
+const siteInput = (id, label, value, { max = 80, placeholder = "", type = "text" } = {}) => `
+  <label class="field"><span>${esc(label)}</span>
+    <input id="${id}" type="${type}" maxlength="${max}" value="${esc(value)}" placeholder="${esc(placeholder)}"></label>`;
+
+const siteTextarea = (id, label, value, max, placeholder = "") => `
+  <label class="field"><span>${esc(label)}</span>
+    <textarea id="${id}" maxlength="${max}" placeholder="${esc(placeholder)}">${esc(value)}</textarea></label>`;
+
+const siteToLocalInput = value => {
+  const ms = Date.parse(String(value || ""));
+  if (!Number.isFinite(ms)) return "";
+  const d = new Date(ms);
+  const p = n => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+};
+const siteFromLocalInput = value => {
+  const ms = Date.parse(String(value || ""));
+  return Number.isFinite(ms) ? new Date(ms).toISOString() : "";
+};
+
+function siteSectionsHtml(cur) {
+  const sections = [
+    siteCard(1, "Цветовая тема портала", "Accent Theme Engine: кнопки, рамки, индикаторы и активные вкладки используют выбранный акцент.", `
+      <div class="sc-swatches">
+        ${SITE_ACCENTS.map(p => `<button type="button" class="sc-swatch ${cur.theme.accent === p.color ? "active" : ""}"
+          data-site-accent="${p.key}" style="--sw:${p.color}"><span>${esc(p.label)}</span></button>`).join("")}
+      </div>
+      <div class="sc-color">
+        <input id="siteAccentColor" type="color" value="${cur.theme.accent}" aria-label="Свой акцентный цвет">
+        <label class="field" style="flex:1"><span>Свой HEX-цвет</span>
+          <input id="siteAccentHex" type="text" maxlength="7" value="${cur.theme.accent}" placeholder="#3B82F6"></label>
+      </div>`),
+    siteCard(2, "Стиль фона и текстура экрана", "Background FX: оформление заднего плана на всех страницах портала.",
+      siteSeg("site-bg", SITE_BACKGROUNDS, cur.background.style)),
+    siteCard(3, "Атмосферные эффекты и частицы", "Weather & Particles: только CSS-анимации, без canvas. Режим «Выключено» полностью убирает слой частиц.",
+      siteSeg("site-particles", SITE_PARTICLES, cur.particles)),
+    siteCard(4, "Бегущая строка объявлений", "Announcement Ticker: информационная плашка на главной странице и над кабинетом /ptd.",
+      siteSwitch("siteTickerOn", cur.ticker.enabled, "Показывать бегущую строку", "Плашка появляется сверху и плавно прокручивает текст") +
+      siteSeg("site-ticker-color", SITE_TICKER_COLORS, cur.ticker.color) +
+      siteTextarea("siteTickerText", `Текст объявления (до ${SITE_LIMITS.ticker} символов)`, cur.ticker.text, SITE_LIMITS.ticker,
+        "Открыт набор в Полицейскую Академию! Подавайте заявки онлайн")),
+    siteCard(5, "Режим «Боевая тревога / ЧС»", "Code Red / Lockdown: повышенная готовность всего портала одним тумблером.",
+      siteSwitch("siteLockdown", cur.lockdown, "CODE RED // TACTICAL ALERT",
+        "Пульсирующий индикатор в шапке, красная рамка экрана и уведомление о ЧС на главной") +
+      `<div class="sc-note danger">Режим не блокирует сайт — это визуальный сигнал состава. Для закрытия портала используйте «Технические работы» внизу.</div>`),
+    siteCard(6, "Интенсивность анимаций", "Motion & Glass: скорость переходов и прозрачность карточек.",
+      siteSeg("site-motion", SITE_MOTIONS, cur.motion)),
+    siteCard(7, "Шапка и логотип", "Brand & Header: текст логотипа, подзаголовок сервера и кнопка входа в терминал.",
+      `<div class="grid grid-2">
+        ${siteInput("siteBrandLogo", "Текст логотипа", cur.brand.logo, { max: SITE_LIMITS.brandLogo, placeholder: "LSPD · PTD HQ" })}
+        ${siteInput("siteBrandSub", "Подзаголовок сервера", cur.brand.subtitle, { max: SITE_LIMITS.brandSubtitle, placeholder: "Evolve RP · Saint-Louis" })}
+      </div>
+      ${siteInput("siteBrandTerminal", "Текст кнопки входа в терминал", cur.brand.terminal, { max: SITE_LIMITS.brandTerminal, placeholder: "Терминал PTD" })}
+      <div class="sc-brand-preview">
+        <span class="badge-lspd small">LSPD</span>
+        <span class="brand-text">${esc(brandLogoShort(cur.brand.logo))} <em>${esc(brandSubtitle(cur.brand.subtitle))}</em></span>
+        <span class="lspd-os-btn is-sample">${esc(cur.brand.terminal)}</span>
+      </div>`),
+    siteCard(8, "Звуковые эффекты интерфейса", "UI Sound FX: генерируются через Web Audio API — внешних mp3-файлов нет, 404 исключены.",
+      siteSwitch("siteSoundsOn", cur.sounds.enabled, "Включить звуки интерфейса", "Мастер-переключатель всех эффектов LSPD OS") +
+      `<div class="grid grid-2">
+        ${siteSwitch("siteSoundClick", cur.sounds.click, "Клик по кнопкам", "Тихий тактический щелчок")}
+        ${siteSwitch("siteSoundNotify", cur.sounds.notify, "Новая заявка / отчёт", "Мягкое двухнотное уведомление")}
+      </div>
+      ${siteSwitch("siteSoundLogin", cur.sounds.login, "Вход в LSPD OS", "Короткий звук авторизации")}
+      <div class="fb-toolbar">
+        <button class="btn btn-sm" type="button" data-sound-test="click">▶ Проверить клик</button>
+        <button class="btn btn-sm" type="button" data-sound-test="notify">▶ Проверить уведомление</button>
+        <button class="btn btn-sm" type="button" data-sound-test="login">▶ Проверить вход</button>
+      </div>`),
+    siteCard(9, "Информация о сервере и руководстве", "Виджет на главной странице: IP сервера, Шериф LSPD, Куратор и Командир PTD, форум и Discord.",
+      siteSwitch("siteServerOn", cur.serverInfo.enabled, "Показывать виджет на главной", "Дополнительный информационный блок под направлениями приёма") +
+      `<div class="grid grid-2">
+        ${siteInput("siteServerIp", "IP сервера Evolve RP", cur.serverInfo.ip, { max: SITE_LIMITS.serverField, placeholder: "play.evolve-rp.com" })}
+        ${siteInput("siteServerSheriff", "Шериф LSPD", cur.serverInfo.sheriff, { max: SITE_LIMITS.serverField, placeholder: "John_Carter" })}
+        ${siteInput("siteServerCurator", "Куратор PTD", cur.serverInfo.curator, { max: SITE_LIMITS.serverField, placeholder: "Loys_Surolev" })}
+        ${siteInput("siteServerCommander", "Командир PTD", cur.serverInfo.commander, { max: SITE_LIMITS.serverField, placeholder: "Ivan_Petrov" })}
+        ${siteInput("siteServerForum", "Форум (ссылка)", cur.serverInfo.forum, { max: SITE_LIMITS.link, placeholder: "https://forum.evolve-rp.com" })}
+        ${siteInput("siteServerDiscord", "Discord (ссылка)", cur.serverInfo.discord, { max: SITE_LIMITS.link, placeholder: "https://discord.gg/evolve" })}
+      </div>`),
+    siteCard(10, "Технические работы", "Maintenance Mode: закрывает портал для игроков. Developer и (при желании) Curator of PTD сохраняют доступ к /ptd.",
+      siteSwitch("siteMaintOn", cur.maintenance.enabled, "Закрыть сайт на тех. обслуживание",
+        "Игроки увидят экран LSPD OS // SYSTEM MAINTENANCE вместо главной") +
+      siteTextarea("siteMaintReason", `Причина работ (до ${SITE_LIMITS.maintenanceReason} символов)`, cur.maintenance.reason,
+        SITE_LIMITS.maintenanceReason, "Обновляем базу данных и панель PTD. Вернёмся через час.") +
+      `<div class="grid grid-2">
+        ${siteInput("siteMaintUntil", "Окончание работ (таймер)", siteToLocalInput(cur.maintenance.until), { type: "datetime-local", max: 40 })}
+        <div class="sc-note">Пустая дата — экран покажет только причину, без таймера.</div>
+      </div>
+      ${siteSwitch("siteMaintCurator", cur.maintenance.allowCurator, "Пускать Curator of PTD",
+        "Если выключено — доступ к сайту сохраняет только Developer")}
+      <div class="sc-note danger">Перед включением проверьте, что у вас есть доступ Developer: выйти из портала игрокам можно одним тумблером.</div>`),
+  ];
+  return sections.join("");
+}
+
+/* Живое превью интерфейса: шапка, тикер, карточки и акцентная кнопка */
+function sitePreviewHtml() {
+  const cfg = siteDraftInit();
+  const pal = accentPalette(cfg.theme.accent);
+  const tickerOn = cfg.ticker.enabled && String(cfg.ticker.text || "").trim();
+  return `<div class="sc-stage sc-bg-${cfg.background.style} sc-motion-${cfg.motion}"
+      style="--pv:${pal.accent};--pv-strong:${pal.strong};--pv-soft:${pal.soft};--pv-line:${pal.line};--pv-ink:${pal.ink}">
+    <div class="sc-mock-topbar">
+      <span class="sc-mock-logo">LSPD</span>
+      <span class="sc-mock-brand"><b>${esc(brandLogoShort(cfg.brand.logo))}</b><em>${esc(brandSubtitle(cfg.brand.subtitle))}</em></span>
+      ${cfg.lockdown
+        ? `<span class="os-status code-red is-preview"><span class="os-status-dot"></span><span class="os-status-text">CODE RED</span></span>`
+        : `<span class="sc-mock-pill">LIVE</span>`}
+    </div>
+    <div class="sc-mock-ticker ${tickerOn ? "on" : "off"} ${cfg.ticker.color}">
+      <b>INFO</b><span>${esc(tickerOn ? cfg.ticker.text : "Бегущая строка выключена")}</span>
+    </div>
+    <div class="sc-mock-cards">
+      <div class="sc-mock-card"><b>Приём в департамент</b>
+        <span>Кнопка и активная вкладка окрашены в акцент темы.</span>
+        <i class="sc-mock-btn">Подать заявление →</i></div>
+      <div class="sc-mock-card"><b>${esc(cfg.brand.terminal)}</b>
+        <span>Кнопка входа в терминал на главной странице.</span>
+        <i class="sc-mock-btn ghost">Войти</i></div>
+    </div>
+    <div class="sc-mock-foot">${cfg.motion === "strict" ? "Zero Motion" : cfg.motion === "glass" ? "Glass &amp; Glow" : "Default"}
+      · ${esc(cfg.background.style)} · ${cfg.particles === "off" ? "без частиц" : cfg.particles === "snow" ? "снег" : "пыль"}${cfg.maintenance.enabled ? " · ТЕХ. РАБОТЫ" : ""}</div>
+  </div>`;
+}
+
+function viewSite() {
+  if (!isDev())
+    return `<div class="page-head"><h2 class="grad-text">⚙️ Конфигуратор сайта</h2></div>
+      <div class="glass empty">Раздел доступен только Developer.</div>`;
+  const cur = siteDraftInit();
+  return `
+  <div class="page-head">
+    <h2 class="grad-text">⚙️ Конфигуратор сайта</h2>
+    <div class="fb-toolbar">
+      <span id="siteDirtyChip" class="chip pending" ${siteDirty ? "" : "hidden"}>● Не сохранено</span>
+      <button class="btn btn-ghost" id="siteReset" type="button">Сбросить всё к стандарту</button>
+      <button class="btn btn-primary shine" id="siteSave" type="button">Сохранить конфигурацию</button>
+    </div>
+  </div>
+  <div class="grid sc-layout">
+    <div class="site-config">${siteSectionsHtml(cur)}</div>
+    <aside class="sc-preview">
+      <div class="glass card sc-preview-card">
+        <div class="sc-preview-head"><b>Живое превью</b><span>Изменения применяются мгновенно</span></div>
+        <div id="sitePreviewBox">${sitePreviewHtml()}</div>
+      </div>
+      <div class="glass card hint">Черновик не сохраняется автоматически: нажмите «Сохранить конфигурацию». «Сбросить всё к стандарту» вернёт безопасный дизайн. Конфигурация хранится в Supabase (app_settings → site_config).</div>
+    </aside>
+  </div>`;
+}
+
+/* ---------- Обработчики панели «Конфигуратор сайта» ---------- */
+function markSiteDirty() {
+  if (!siteDirty) {
+    siteDirty = true;
+    const chip = document.getElementById("siteDirtyChip");
+    if (chip) chip.hidden = false;
+  }
+}
+
+function bindSite() {
+  if (!isDev()) return;
+  const draft = siteDraftInit();
+  const paint = () => {
+    const box = document.getElementById("sitePreviewBox");
+    if (box) box.innerHTML = sitePreviewHtml();
+  };
+  const touch = ({ rerender = false } = {}) => {
+    markSiteDirty();
+    previewSiteConfig(draft); // мгновенно применяем черновик ко всему порталу
+    paint();
+    if (rerender) renderView(); // обновляем активные состояния переключателей
+  };
+
+  // 1. Accent Theme Engine — пресеты и свой HEX
+  document.querySelectorAll("[data-site-accent]").forEach(b => b.onclick = () => {
+    const preset = SITE_ACCENTS.find(p => p.key === b.dataset.siteAccent);
+    if (!preset) return;
+    draft.theme = { accent: preset.color, preset: preset.key };
+    touch({ rerender: true });
+  });
+  const color = document.getElementById("siteAccentColor");
+  const hexInput = document.getElementById("siteAccentHex");
+  if (color) color.oninput = e => {
+    const hex = hexOf(e.target.value, draft.theme.accent);
+    draft.theme = { accent: hex, preset: sitePresetKey(hex) };
+    if (hexInput) hexInput.value = hex;
+    touch();
+  };
+  if (hexInput) hexInput.oninput = e => {
+    const raw = String(e.target.value || "").trim().toUpperCase();
+    if (!/^#[0-9A-F]{6}$/.test(raw)) return; // ждём полный HEX
+    draft.theme = { accent: raw, preset: sitePresetKey(raw) };
+    if (color) color.value = raw;
+    touch();
+  };
+
+  // 2-4, 6. Сегментированные переключатели
+  document.querySelectorAll("[data-site-bg]").forEach(b => b.onclick = () => {
+    draft.background = { style: b.dataset.siteBg };
+    touch({ rerender: true });
+  });
+  document.querySelectorAll("[data-site-particles]").forEach(b => b.onclick = () => {
+    draft.particles = b.dataset.siteParticles;
+    touch({ rerender: true });
+  });
+  document.querySelectorAll("[data-site-motion]").forEach(b => b.onclick = () => {
+    draft.motion = b.dataset.siteMotion;
+    touch({ rerender: true });
+  });
+  document.querySelectorAll("[data-site-ticker-color]").forEach(b => b.onclick = () => {
+    draft.ticker.color = b.dataset.siteTickerColor;
+    touch({ rerender: true });
+  });
+
+  // 4-10. Тумблеры
+  const bindCheck = (id, fn) => {
+    const el = document.getElementById(id);
+    if (el) el.onchange = e => { fn(e.target.checked); touch({ rerender: true }); };
+  };
+  bindCheck("siteTickerOn", v => { draft.ticker.enabled = v; });
+  bindCheck("siteLockdown", v => { draft.lockdown = v; });
+  bindCheck("siteSoundsOn", v => { draft.sounds.enabled = v; });
+  bindCheck("siteSoundClick", v => { draft.sounds.click = v; });
+  bindCheck("siteSoundNotify", v => { draft.sounds.notify = v; });
+  bindCheck("siteSoundLogin", v => { draft.sounds.login = v; });
+  bindCheck("siteServerOn", v => { draft.serverInfo.enabled = v; });
+  bindCheck("siteMaintOn", v => { draft.maintenance.enabled = v; });
+  bindCheck("siteMaintCurator", v => { draft.maintenance.allowCurator = v; });
+
+  // 4, 7, 9, 10. Текстовые поля (без перерисовки — фокус не теряется)
+  const bindText = (id, fn) => {
+    const el = document.getElementById(id);
+    if (el) el.oninput = e => { fn(String(e.target.value ?? "")); touch(); };
+  };
+  bindText("siteTickerText", v => { draft.ticker.text = v.slice(0, SITE_LIMITS.ticker); });
+  bindText("siteBrandLogo", v => { draft.brand.logo = v.slice(0, SITE_LIMITS.brandLogo); });
+  bindText("siteBrandSub", v => { draft.brand.subtitle = v.slice(0, SITE_LIMITS.brandSubtitle); });
+  bindText("siteBrandTerminal", v => { draft.brand.terminal = v.slice(0, SITE_LIMITS.brandTerminal); });
+  bindText("siteServerIp", v => { draft.serverInfo.ip = v.slice(0, SITE_LIMITS.serverField); });
+  bindText("siteServerSheriff", v => { draft.serverInfo.sheriff = v.slice(0, SITE_LIMITS.serverField); });
+  bindText("siteServerCurator", v => { draft.serverInfo.curator = v.slice(0, SITE_LIMITS.serverField); });
+  bindText("siteServerCommander", v => { draft.serverInfo.commander = v.slice(0, SITE_LIMITS.serverField); });
+  bindText("siteServerForum", v => { draft.serverInfo.forum = v.slice(0, SITE_LIMITS.link); });
+  bindText("siteServerDiscord", v => { draft.serverInfo.discord = v.slice(0, SITE_LIMITS.link); });
+  bindText("siteMaintReason", v => { draft.maintenance.reason = v.slice(0, SITE_LIMITS.maintenanceReason); });
+
+  const until = document.getElementById("siteMaintUntil");
+  if (until) until.oninput = e => {
+    draft.maintenance.until = siteFromLocalInput(e.target.value);
+    markSiteDirty();
+  };
+
+  // 8. Проверка звуков (Web Audio API, без внешних файлов)
+  document.querySelectorAll("[data-sound-test]").forEach(b => b.onclick = () => {
+    sounds.unlock();
+    sounds.test(b.dataset.soundTest);
+  });
+
+  // Сохранение конфигурации в Supabase (app_settings → site_config)
+  const save = document.getElementById("siteSave");
+  if (save) save.onclick = async () => {
+    const original = save.innerHTML;
+    save.disabled = true;
+    save.innerHTML = "⏳ Сохранение...";
+    try {
+      const res = await dbCall({ op: "siteConfigSave", config: draft }, { timeout: 12000, retries: 0 });
+      S.siteConfig = normSiteConfig(res?.config || draft);
+      siteDraft = null;
+      siteDirty = false;
+      applySiteConfig(S.siteConfig);
+      toast("Конфигурация сайта сохранена ✅", "ok");
+      renderView();
+    } catch (ex) {
+      toast(authErrorRu(ex), "bad");
+    }
+    save.disabled = false;
+    save.innerHTML = original;
+  };
+
+  // Сброс ВСЕХ настроек к безопасному стандарту (с подтверждением)
+  const reset = document.getElementById("siteReset");
+  if (reset) reset.onclick = () => {
+    openModal(`<h3>Сбросить всё к стандарту?</h3>
+      <p class="modal-sub">Дизайн, фон, частицы, тикер, режим ЧС, звуки, шапка, виджет сервера и тех. работы
+      вернутся к безопасным значениям по умолчанию. Действие применяется сразу для всех посетителей.</p>
+      <div class="modal-actions">
+        <button class="btn" type="button" data-close>Отмена</button>
+        <button class="btn btn-bad" id="siteResetYes" type="button">Сбросить всё</button>
+      </div>`);
+    const yes = document.getElementById("siteResetYes");
+    if (yes) yes.onclick = async () => {
+      yes.disabled = true;
+      yes.textContent = "⏳ Сброс...";
+      try {
+        const res = await dbCall({ op: "siteConfigSave", reset: true }, { timeout: 12000, retries: 0 });
+        S.siteConfig = normSiteConfig(res?.config || SITE_DEFAULTS);
+        siteDraft = null;
+        siteDirty = false;
+        applySiteConfig(S.siteConfig);
+        closeModal();
+        toast("Все настройки сброшены к стандарту ✅", "ok");
+        renderView();
+      } catch (ex) {
+        toast(authErrorRu(ex), "bad");
+        yes.disabled = false;
+        yes.textContent = "Сбросить всё";
+      }
+    };
+  };
+}
+
 /* ---------- Выплаты и баланс ---------- */
 function viewPayroll() {
   const manage = legacyCan("manage_balance");
@@ -3254,6 +3773,23 @@ function openDeduct(userId) {
   };
 }
 /* ---------- Инициализация ---------- */
+// Конфигуратор сайта: безопасные значения сразу (тема, фон, шапка),
+// затем одна операция siteConfigGet — без циклов запросов.
+applySiteConfig(SITE_DEFAULTS, { rerender: false });
+loadSiteConfig();
+
+/* UI Sound FX: контекст AudioContext создаём по первому жесту пользователя,
+   клик по кнопкам озвучиваем делигированием (без внешних mp3-файлов). */
+if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+  document.addEventListener("pointerdown", () => sounds.unlock(), { once: true });
+  document.addEventListener("click", e => {
+    const target = e.target && typeof e.target.closest === "function"
+      ? e.target.closest("button, .btn, .tab, .nav-btn, .nav-menu-item, [data-view], a.lspd-os-btn")
+      : null;
+    if (target) sounds.click();
+  }, true);
+}
+
 initSparkles();
 initAuth();
 bindUserPill(); // капсула профиля в шапке: клик, клик вне, Escape

@@ -22,20 +22,28 @@
   <header class="topbar glass">
     <a class="brand-row brand-link" href="./" title="LSPD Center · Evolve RP (Saint-Louis)">
       <div class="badge-lspd small">LSPD</div>
-      <div class="brand-text">Center <em>· Evolve RP</em></div>
+      <div class="brand-text"><span id="brandLogo">Center</span> <em id="brandSub">· Evolve RP · Saint-Louis</em></div>
     </a>
+    <!-- Статус-индикатор портала: в режиме ЧС — пульсирующий CODE RED -->
+    <span class="os-status" id="osStatus" hidden></span>
     <nav class="land-nav">
       <a class="lspd-os-btn" href="ptd/" title="LSPD OS — закрытый раздел департамента, вход для сотрудников">
         <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"
              stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/>
         </svg>
-        <span>LSPD OS</span>
+        <span id="lspdOsLabel">LSPD OS</span>
       </a>
     </nav>
   </header>
 
+  <!-- Бегущая строка объявлений департамента (включается в «Конфигураторе сайта») -->
+  <div id="siteTicker" class="site-ticker" hidden></div>
+
   <main class="content land-content">
+
+    <!-- Уведомление о режиме ЧС в Лос-Сантосе (CODE RED / Lockdown) -->
+    <div class="lockdown-banner" id="lockdownNotice" hidden></div>
 
     <!-- Hero: компактный тег, крупный заголовок и ровный текстовый блок -->
     <section class="hero pop-in">
@@ -178,6 +186,9 @@
       </section>
 
     </div>
+
+    <!-- Виджет «Информация о сервере и руководстве» (тумблер в конфигураторе сайта) -->
+    <section class="glass card server-info" id="serverInfo" hidden></section>
 
 
     <!-- ================= Проверка статуса заявки (оба направления) ================= -->

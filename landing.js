@@ -11,6 +11,10 @@
 
 import { appConfig } from "./config.js";
 import { buildContractBB, copyToClipboard } from "./bbcode.js";
+import {
+  SITE_DEFAULTS, normSiteConfig, applyTheme, applyParticles, renderTicker,
+  brandLogoShort, brandSubtitle, createUiSounds, maintenanceMarkup, tickCountdowns,
+} from "./site-theme.js";
 
 const vercelBase = String(appConfig?.vercelApiBase || "").trim().replace(/\/+$/, "");
 const onVercel = typeof location !== "undefined" && location.origin === vercelBase;
@@ -83,6 +87,109 @@ function toast(msg, type = "") {
   el.textContent = msg;
   root.appendChild(el);
   setTimeout(() => { el.classList.add("out"); setTimeout(() => el.remove(), 320); }, 3600);
+}
+
+/* ============================================================
+   Конфигуратор сайта: тема, шапка, тикер, ЧС, виджет сервера
+   и режим технических работ (настройки приходят в academyFormGet)
+   ============================================================ */
+let siteConfig = normSiteConfig(SITE_DEFAULTS);
+const sounds = createUiSounds(() => siteConfig);
+let maintenanceTimer = null;
+
+const setText = (id, text) => {
+  const el = document.getElementById(id);
+  if (el) el.textContent = text;
+};
+
+function applyBranding(cfg) {
+  // Бейдж «LSPD» уже слева, поэтому из текста логотипа убираем дубль «LSPD»
+  setText("brandLogo", brandLogoShort(cfg.brand.logo));
+  setText("brandSub", brandSubtitle(cfg.brand.subtitle));
+  setText("lspdOsLabel", cfg.brand.terminal);
+}
+
+function applyStatus(cfg) {
+  const bar = document.getElementById("osStatus");
+  const notice = document.getElementById("lockdownNotice");
+  document.body.classList.toggle("lockdown", !!cfg.lockdown);
+  if (bar) {
+    if (cfg.lockdown) {
+      bar.hidden = false;
+      bar.className = "os-status code-red";
+      bar.innerHTML =
+        `<span class="os-status-dot"></span>` +
+        `<span class="os-status-text">CODE RED <span class="sep">//</span> TACTICAL ALERT</span>`;
+    } else {
+      bar.hidden = true;
+      bar.className = "os-status";
+      bar.innerHTML = "";
+    }
+  }
+  if (notice) {
+    notice.hidden = !cfg.lockdown;
+    notice.innerHTML = cfg.lockdown
+      ? `<span class="lockdown-banner-dot"></span><b>CODE RED // TACTICAL ALERT</b>
+         <span>В Лос-Сантосе действует режим повышенной готовности. Соблюдайте тактический протокол и следите за объявлениями руководства.</span>`
+      : "";
+  }
+}
+
+function applyServerInfo(cfg) {
+  const box = document.getElementById("serverInfo");
+  if (!box) return;
+  const info = cfg.serverInfo;
+  if (!info.enabled) {
+    box.hidden = true;
+    box.innerHTML = "";
+    return;
+  }
+  box.hidden = false;
+  const row = (label, value) =>
+    value ? `<div class="server-info-row"><span>${esc(label)}</span><b>${esc(value)}</b></div>` : "";
+  const links = [];
+  if (info.forum) links.push(`<a class="btn btn-sm" href="${esc(info.forum)}" target="_blank" rel="noopener">Официальный форум</a>`);
+  if (info.discord) links.push(`<a class="btn btn-sm" href="${esc(info.discord)}" target="_blank" rel="noopener">Discord</a>`);
+  box.innerHTML = `<h3>📡 Информация о сервере и руководстве</h3>
+    <p class="muted" style="margin:-4px 0 4px">Актуальные контакты департамента на сервере Evolve RP · Saint-Louis.</p>
+    <div class="server-info-grid">
+      ${row("IP сервера Evolve RP", info.ip)}
+      ${row("Шериф LSPD", info.sheriff)}
+      ${row("Куратор PTD", info.curator)}
+      ${row("Командир PTD", info.commander)}
+    </div>
+    ${links.length ? `<div class="server-info-links">${links.join("")}</div>` : ""}`;
+}
+
+function applyMaintenance(cfg) {
+  const on = !!cfg.maintenance.enabled;
+  document.body.classList.toggle("maintenance-on", on);
+  let screen = document.getElementById("maintenanceScreen");
+  if (!on) {
+    if (screen && screen.remove) screen.remove();
+    if (maintenanceTimer) { clearInterval(maintenanceTimer); maintenanceTimer = null; }
+    return;
+  }
+  if (!screen) {
+    screen = document.createElement("section");
+    screen.id = "maintenanceScreen";
+    screen.className = "maintenance-screen";
+    document.body.appendChild(screen);
+  }
+  screen.innerHTML = maintenanceMarkup(cfg, { loginHref: "ptd/" });
+  tickCountdowns(screen);
+  if (!maintenanceTimer) maintenanceTimer = setInterval(() => tickCountdowns(screen), 1000);
+}
+
+function applySiteConfig(raw) {
+  siteConfig = normSiteConfig(raw);
+  applyTheme(siteConfig);
+  applyParticles(siteConfig);
+  applyBranding(siteConfig);
+  applyStatus(siteConfig);
+  renderTicker(document.getElementById("siteTicker"), siteConfig);
+  applyServerInfo(siteConfig);
+  applyMaintenance(siteConfig);
 }
 
 /* ---------- Блёстки (как в кабинете) ---------- */
@@ -365,6 +472,8 @@ const cardByKind = k => cards.find(c => c.kind === k);
 async function loadForms() {
   try {
     const res = await dbCall({ op: "academyFormGet" }, { timeout: 9000, retries: 2 });
+    // Конфигурация сайта приходит вместе с формами: тема, тикер, ЧС, тех. работы
+    if (res?.site) applySiteConfig(res.site);
     // Сервер отдаёт обе формы (forms); форма Академии продублирована в form — совместимость
     const forms = res?.forms || (res?.form ? { academy: res.form } : {});
     for (const key of Object.keys(forms)) cardByKind(key)?.setForm(forms[key]);
@@ -439,6 +548,18 @@ function initStatusCheck() {
 }
 
 /* ---------- Инициализация ---------- */
+// Безопасные настройки сразу (тема, шапка, фон), затем — из academyFormGet
+applySiteConfig(SITE_DEFAULTS);
+
+/* UI Sound FX: контекст создаём по первому жесту, клики озвучиваем без mp3 */
+document.addEventListener("pointerdown", () => sounds.unlock(), { once: true });
+document.addEventListener("click", e => {
+  const target = e.target && typeof e.target.closest === "function"
+    ? e.target.closest("button, .btn, .tab, a.lspd-os-btn")
+    : null;
+  if (target) sounds.click();
+}, true);
+
 initSparkles();
 cards = [...document.querySelectorAll(".land-app[data-kind]")].map(setupCard);
 initStatusCheck();
