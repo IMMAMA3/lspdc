@@ -254,6 +254,30 @@ const canManagePos = u => {
   if (positionOf(u) === "developer") return false;
   return posLevel(u) < posLevel();
 };
+/* Полное удаление записей: Developer (99) и Curator of PTD (7) */
+const canDeleteRecords = () => !!S.profile && (isDev() || positionOf(S.profile) === "curator");
+const TRASH_SVG = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+  + '<path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>'
+  + '<line x1="10" x2="10" y1="11" y2="17"/><line x1="14" x2="14" y1="11" y2="17"/></svg>';
+const btnTrashHtml = (attrs, title) =>
+  `<button class="btn btn-sm btn-ghost btn-icon btn-trash" ${attrs} title="${esc(title)}" aria-label="${esc(title)}">${TRASH_SVG}</button>`;
+
+/* Удаление записи из Supabase + мгновенное удаление со экрана */
+async function deleteRecord(which, id, appKind = "") {
+  if (!canDeleteRecords()) { toast("Удалять записи может только Developer или Curator of PTD", "bad"); return; }
+  if (!id) return;
+  if (typeof confirm === "function" && !confirm("Удалить запись навсегда из базы?")) return;
+  try {
+    await dbCall({ op: "delete", col: which, id, kind: appKind }, { timeout: 10000, retries: 0 });
+    if (which === "reports") S.reports = (S.reports || []).filter(r => r.id !== id);
+    else S.academy = (S.academy || []).filter(a => a.id !== id);
+    closeModal();
+    if (S.view === "reports" || S.view === "academy") renderView();
+    toast(which === "reports" ? "Отчёт удалён из базы" : "Заявка удалена из базы", "ok");
+  } catch (ex) {
+    toast(authErrorRu(ex), "bad");
+  }
+}
 /* ============================================================
    Префиксы (бейджи) должностей — вид настраивает Developer
    ============================================================
@@ -386,15 +410,22 @@ const posBadge = u => {
    поэтому в самой шапке нет лишних кнопок. */
 const userInitials = nick => rosterInitials(nick);
 
-/* Мини-профиль «аватар + ник + ранг» для таблиц: компактный аватар 32×32
-   с инициалами и две аккуратные строки справа (ник + изящный префикс). */
+/* Тактический жетон: щит в цвет должности вместо серых инициалов */
+const ROSTER_SHIELD = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"'
+  + ' stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+  + '<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/></svg>';
+
+/* Жетон с цветом роли (для «Состава отдела» и шапки) */
+const rosterAvatarHtml = (position, cls = "") => {
+  const acc = rosterAccent(position);
+  return `<span class="roster-avatar ${cls}" style="--rc-from:${acc.from};--rc-to:${acc.to};--rc-ink:${acc.color}" aria-hidden="true">${ROSTER_SHIELD}</span>`;
+};
+
+/* Мини-профиль для таблиц: чистая вертикальная пара «ник + префикс», без аватарок */
 const profileCardHtml = (nick, badgeHtml = "") => `
   <div class="cell-profile">
-    <span class="cp-avatar" aria-hidden="true">${esc(userInitials(nick || ""))}</span>
-    <span class="cp-text">
-      <b class="cp-nick">${esc(nick || "—")}</b>
-      ${badgeHtml ? `<span class="cp-rank">${badgeHtml}</span>` : ""}
-    </span>
+    <b class="cp-nick">${esc(nick || "—")}</b>
+    ${badgeHtml ? `<span class="cp-rank">${badgeHtml}</span>` : ""}
   </div>`;
 
 /* Автор в мета-строке модалки: ник и префикс в одну линию, зазор 8px */
@@ -436,7 +467,7 @@ function renderUserChip() {
   if (nameEl) nameEl.textContent = nick;
   if (roleEl) roleEl.innerHTML = posBadge(p);
   if (avEl) {
-    avEl.textContent = userInitials(nick);
+    avEl.innerHTML = ROSTER_SHIELD;
     avEl.style.setProperty("--ua-from", acc.from);
     avEl.style.setProperty("--ua-to", acc.to);
     avEl.style.setProperty("--ua-ink", acc.color);
@@ -1828,6 +1859,7 @@ function viewReports() {
       <td data-l="Статус">${statusChip(r.status)}</td>
       <td><div class="fb-toolbar">
         <button class="btn btn-sm" data-view-r="${r.id}">Просмотр</button>
+        ${canDeleteRecords() ? btnTrashHtml(`data-del-r="${esc(r.id)}"`, "Удалить отчёт навсегда") : ""}
         ${legacyCan("edit_reports") && !(isMyReport(r) && isInst()) ? `<button class="btn btn-sm" data-edit-r="${r.id}">✏️</button>` : ""}
         ${can("can_review_reports") && r.status === "pending" && !(isMyReport(r) && isInst()) ? `
           <button class="btn btn-sm btn-ok" data-approve-r="${r.id}">Одобрить</button>
@@ -1997,6 +2029,7 @@ function openReview(id, editMode, approveMode = false, rejectMode = false) {
       </div>` : (r.comment && r.status !== "pending" ? `<div class="review-box" style="margin-top:14px">
         <label class="field"><span>Комментарий проверяющего</span><textarea disabled>${esc(r.comment)}</textarea></label></div>` : "")}
     <div class="modal-actions">
+      ${canDeleteRecords() ? btnTrashHtml('id="delReport"', "Удалить отчёт навсегда") : ""}
       <button class="btn btn-ghost" data-close>Закрыть</button>
       ${editable ? `<button class="btn btn-primary shine" id="saveEdit">Сохранить изменения</button>` : ""}
       ${review ? `<button class="btn ${rejectMode ? "btn-bad" : "btn-ok"}" id="doReview">${rejectMode ? "Отклонить" : "Одобрить"}</button>` : ""}
@@ -2012,6 +2045,9 @@ function openReview(id, editMode, approveMode = false, rejectMode = false) {
     } catch (ex) { toast(authErrorRu(ex), "bad"); }
     saveBtn.disabled = false;
   };
+
+  const delRep = document.getElementById("delReport");
+  if (delRep) delRep.onclick = () => deleteRecord("reports", r.id);
 
   const doBtn = document.getElementById("doReview");
   if (doBtn) doBtn.onclick = async () => {
@@ -2559,7 +2595,7 @@ function rosterCardHtml(u) {
   return `<article class="roster-card${dev ? " is-dev" : ""}${me ? " is-me" : ""}"
       style="--rc-from:${acc.from};--rc-to:${acc.to};--rc-ink:${acc.color}">
     <div class="roster-card-top">
-      <span class="roster-avatar" aria-hidden="true">${esc(rosterInitials(nick))}</span>
+      <span class="roster-avatar" aria-hidden="true">${ROSTER_SHIELD}</span>
       <div class="roster-id">
         <b class="roster-nick" title="${esc(nick)}">${esc(nick)}</b>
         <span class="roster-date">В системе с ${esc(rosterDate(u.created_at))}</span>
@@ -2577,7 +2613,7 @@ function rosterTableHtml(list) {
       <thead><tr><th>Сотрудник</th><th>Должность</th><th>В системе с</th></tr></thead>
       <tbody>${list.map(u => `<tr>
         <td data-l="Сотрудник"><div class="roster-cell">
-          <span class="roster-avatar sm" aria-hidden="true">${esc(rosterInitials(u.nickname))}</span>
+          <span class="roster-avatar sm" aria-hidden="true">${ROSTER_SHIELD}</span>
           <b class="cell-nick">${esc(u.nickname || "—")}</b>
         </div></td>
         <td data-l="Должность">${rosterBadge(u)}</td>
@@ -3115,6 +3151,7 @@ function viewAcademy() {
       <td data-l="Статус">${acadStatusChip(a.status)}</td>
       <td><div class="fb-toolbar">
         <button class="btn btn-sm" data-acad-view="${esc(a.id)}" data-acad-kind="${kind}">Анкета</button>
+        ${canDeleteRecords() ? btnTrashHtml(`data-del-a="${esc(a.id)}" data-del-kind="${kind}"`, "Удалить заявку навсегда") : ""}
         ${canReview && a.status === "pending" ? `
           <button class="btn btn-sm btn-ok" data-acad-ok="${esc(a.id)}" data-acad-kind="${kind}">Одобрить</button>
           <button class="btn btn-sm btn-bad" data-acad-no="${esc(a.id)}" data-acad-kind="${kind}">Отклонить</button>` : ""}
@@ -3209,9 +3246,13 @@ function openAcademyReview(id, mode = "", kind = "") {
         <label class="field"><span>Комментарий проверяющего (${esc(a.reviewedBy || "—")})</span><textarea disabled>${esc(a.comment)}</textarea></label></div>` : "")}
     <div class="modal-actions">
       ${appKind === "contract" ? `<button class="btn btn-ghost" id="acadBB" title="Готовый BB-код для форума">📋 BB-код</button>` : ""}
+      ${canDeleteRecords() ? btnTrashHtml('id="delAcad"', "Удалить заявку навсегда") : ""}
       <button class="btn btn-ghost" data-close>Закрыть</button>
       ${(accept || reject) ? `<button class="btn ${reject ? "btn-bad" : "btn-ok"}" id="acadDo">${reject ? "Отклонить" : "Одобрить"}</button>` : ""}
     </div>`);
+
+  const delAcad = document.getElementById("delAcad");
+  if (delAcad) delAcad.onclick = () => deleteRecord("applications", a.id, appKind);
 
   // Копирование готового BB-кода (только для контрактной службы)
   const bbBtn = document.getElementById("acadBB");
@@ -4223,6 +4264,15 @@ initSparkles();
 initAuth();
 bindUserPill(); // капсула профиля в шапке: клик, клик вне, Escape
 bindNotifications(); // колокольчик уведомлений: клик, «Прочитать все», клик вне, Escape
+/* Удаление записей (Developer / Curator of PTD) — делегирование по всей странице */
+document.addEventListener("click", e => {
+  const target = e.target && typeof e.target.closest === "function" ? e.target : null;
+  if (!target) return;
+  const rep = target.closest("[data-del-r]");
+  if (rep) { e.stopPropagation(); deleteRecord("reports", rep.dataset.delR); return; }
+  const app = target.closest("[data-del-a]");
+  if (app) { e.stopPropagation(); deleteRecord("applications", app.dataset.delA, app.dataset.delKind || ""); }
+}, true);
 // Мобильная навигация: бургер и закрытие по клику на затемнение
 document.getElementById("btnBurger").onclick = toggleMobileNav;
 document.getElementById("drawerOverlay").onclick = closeMobileNav;
