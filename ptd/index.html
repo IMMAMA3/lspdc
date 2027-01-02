@@ -16,7 +16,7 @@
     html[data-site-boot="hydrating"]{background:var(--bg,#111318)}
   </style>
   <script src="../site-bootstrap.js"></script>
-  <link rel="stylesheet" href="../styles.css">
+  <link rel="stylesheet" href="../styles.css?v=4">
 </head>
 <body>
 
@@ -75,9 +75,12 @@
       <nav class="nav-main" id="navTabs" aria-label="Разделы LSPD OS"></nav>
 
       <!-- Колокольчик уведомлений: счётчик непрочитанных + выпадающий список.
-           Стоит непосредственно слева от капсулы профиля. -->
-      <div class="notif-wrap" id="notifWrap">
+           Контейнер `relative`, окно — `absolute right-0 top-full` строго под
+           колокольчиком. В закрытом состоянии у окна `hidden` (display:none),
+           поэтому оно никогда не участвует в раскладке flex-строки шапки. -->
+      <div class="notif-wrap" id="notifWrap" style="position:relative;display:flex;align-items:center;flex:0 0 auto">
         <button class="notif-btn" id="notifBtn" type="button"
+                style="position:relative;display:flex;align-items:center;justify-content:center;width:40px;height:40px;flex:0 0 auto;border-radius:12px;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.1);cursor:pointer"
                 aria-haspopup="dialog" aria-expanded="false" aria-controls="notifMenu"
                 aria-label="Уведомления" title="Уведомления">
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75"
@@ -88,10 +91,14 @@
           <span class="notif-badge" id="notifBadge" hidden></span>
         </button>
 
-        <div class="notif-menu" id="notifMenu" role="dialog" aria-label="Уведомления">
+        <div class="notif-menu" id="notifMenu" role="dialog" aria-label="Уведомления" hidden
+             style="position:absolute;right:0;top:100%;margin-top:8px;width:min(384px,calc(100vw - 28px));z-index:90;background:#161922;border:1px solid rgba(255,255,255,.1);border-radius:16px;box-shadow:0 24px 48px rgba(4,6,10,.6);padding:12px">
           <div class="notif-head">
             <b>Уведомления</b>
-            <button class="notif-read-all" id="notifReadAll" type="button">Прочитать все</button>
+            <button class="notif-read-all" id="notifReadAll" type="button"
+                    style="background:transparent;border:0;padding:0;margin:0;color:#60A5FA;font:600 12px/1 'Segoe UI',sans-serif;cursor:pointer">
+              Прочитать все
+            </button>
           </div>
           <div class="notif-list" id="notifList"></div>
         </div>
