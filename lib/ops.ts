@@ -832,6 +832,120 @@ export const opAssignPosition: OpFn = async (se, body) => {
   return ok({ id, position, rank: POSITIONS[position].title, user: result.data?.user || null });
 };
 
+/* ------------------- Дисциплинарные взыскания ------------------- */
+/*  Жёсткие правила отдела:
+ *   • предупреждение → +1; на 3/3 счётчик обнуляется, включается бессрочная
+ *     блокировка выдачи предупреждений и начисляется выговор;
+ *   • выговор → +1; на 3/3 сотрудник переводится на Officer of PTD,
+ *     счётчики обнуляются;
+ *   • снятие → −1 (не ниже нуля); warnings_locked НЕ сбрасывается. */
+
+const WARN_LIMIT = 3;
+const REPRIMAND_LIMIT = 3;
+
+export const opSanction: OpFn = async (se, body) => {
+  const blocked = needProfile(se);
+  if (blocked) return blocked;
+  const p = se.profile as UserRow;
+
+  const mayIssue =
+    isDev(p) || canPerm(p, "can_issue_warnings", se.matrix) || canPerm(p, "can_issue_sanctions", se.matrix);
+  if (!mayIssue) return deny("Взыскания выдаются по праву «Выдача и снятие выговоров».");
+
+  const id = String(body?.id || "");
+  if (!id) return fail("invalid-argument", "Не указан сотрудник.");
+  const target = await getUserById(id);
+  if (!target) return fail("not-found", "Сотрудник не найден.", 404);
+  if (target.id === se.userId) return deny("Нельзя выдавать взыскания самому себе.");
+  if (positionOf(target) === "developer" && !isDev(p)) return deny("Нельзя выдавать взыскания разработчику.");
+  if (!isDev(p) && levelOf(target) >= levelOf(p)) {
+    return deny("Взыскания выдаются только сотрудникам ниже вашей должности.");
+  }
+
+  const kind = String(body?.kind || "");
+  if (kind !== "warning" && kind !== "reprimand") return fail("invalid-argument", "Выберите тип взыскания.");
+  const remove = body?.action === "remove";
+  const reason = String(body?.reason || "").trim().slice(0, 500);
+  if (!reason) return fail("invalid-argument", "Укажите причину.");
+
+  let warnings = Math.max(0, Number(target.warnings_count) || 0);
+  let reprimands = Math.max(0, Number(target.reprimands_count) || 0);
+  let locked = target.warnings_locked === true;
+  const targetNick = rawNick(target.nickname);
+  const actorNick = rawNick(se.profile?.nickname);
+  const patch: Record<string, any> = {};
+  const notes: Array<{ message: string; type: string }> = [];
+  const logs: string[] = [];
+
+  /* Выговор: +1 → проверка лимита (3/3 → перевод на Officer of PTD). */
+  const addReprimand = (via: string): void => {
+    reprimands += 1;
+    notes.push({
+      message: `${targetNick}, вам выдан выговор (${reprimands}/${REPRIMAND_LIMIT}). Причина: ${reason}. Выдал: ${actorNick}`,
+      type: "reprimand",
+    });
+    logs.push(`${via}выговор ${targetNick} (${reprimands}/${REPRIMAND_LIMIT}) — ${reason}`);
+    if (reprimands < REPRIMAND_LIMIT) return;
+    reprimands = 0;
+    warnings = 0;
+    patch.role = "officer";
+    notes.push({
+      message: `${targetNick}, вы получили ${REPRIMAND_LIMIT}/${REPRIMAND_LIMIT} выговоров — вы переведены на должность Officer of PTD.`,
+      type: "role",
+    });
+    logs.push(`перевёл ${targetNick} на Officer of PTD (${REPRIMAND_LIMIT}/${REPRIMAND_LIMIT} выговоров)`);
+  };
+
+  if (remove) {
+    if (kind === "warning") {
+      warnings = Math.max(0, warnings - 1);
+      notes.push({
+        message: `${targetNick}, с вас снято предупреждение. Причина: ${reason}. Снял: ${actorNick}`,
+        type: "warning",
+      });
+      logs.push(`снял предупреждение с ${targetNick} — ${reason}`);
+    } else {
+      reprimands = Math.max(0, reprimands - 1);
+      notes.push({
+        message: `${targetNick}, с вас снят выговор. Причина: ${reason}. Снял: ${actorNick}`,
+        type: "warning",
+      });
+      logs.push(`снял выговор с ${targetNick} — ${reason}`);
+    }
+  } else if (kind === "warning") {
+    if (locked) {
+      return fail(
+        "failed-precondition",
+        "Выдача предупреждений заблокирована — выдавайте только выговоры",
+        409,
+      );
+    }
+    warnings += 1;
+    notes.push({
+      message: `${targetNick}, вам выдано предупреждение (${warnings}/${WARN_LIMIT}). Причина: ${reason}. Выдал: ${actorNick}`,
+      type: "warning",
+    });
+    logs.push(`выдал предупреждение ${targetNick} (${warnings}/${WARN_LIMIT}) — ${reason}`);
+    if (warnings >= WARN_LIMIT) {
+      warnings = 0;
+      locked = true;
+      addReprimand(`лимит предупреждений (${WARN_LIMIT}/${WARN_LIMIT}) → `);
+    }
+  } else {
+    addReprimand("");
+  }
+
+  patch.warnings_count = warnings;
+  patch.reprimands_count = reprimands;
+  patch.warnings_locked = locked;
+
+  const fresh = await updateUser(id, patch);
+  for (const note of notes) await notify(id, note.message, note.type);
+  for (const log of logs) await audit(log, se);
+
+  return ok({ user: publicUser(fresh || { ...target, ...patch }) });
+};
+
 /* ------------------------ Отчёты: проверка ------------------------ */
 
 /** Одобрение/отклонение отчёта + начисление выплаты на баланс. */
@@ -1430,6 +1544,7 @@ export const OPS: Record<string, OpFn> = {
   staffCreate: opStaffCreate,
   staffUpdate: opStaffUpdate,
   assignPosition: opAssignPosition,
+  sanction: opSanction,
   // отчёты и выплаты
   review: opReview,
   deduct: opDeduct,

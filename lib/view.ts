@@ -51,6 +51,10 @@ export function publicUser(row: Partial<UserRow> | null | undefined): any {
     perms: developer ? allLegacyPerms() : row.legacy_permissions || {},
     positionUpdatedAt: 0,
     positionUpdatedBy: "",
+    /* Дисциплинарные взыскания: компактные счётчики для таблиц и модалок */
+    warningsCount: Math.max(0, Number(row.warnings_count) || 0),
+    reprimandsCount: Math.max(0, Number(row.reprimands_count) || 0),
+    warningsLocked: row.warnings_locked === true,
     createdAt: msOf(row.created_at),
   };
 }
@@ -69,6 +73,10 @@ export function rosterUser(row: Partial<UserRow> | null | undefined): any {
     nickname: String(row.nickname || ""),
     role: POSITIONS[position] ? position : "",
     created_at: row.created_at || "",
+    /* Взыскания: только счётчики, без служебных полей (логин/пароль) */
+    warningsCount: Math.max(0, Number(row.warnings_count) || 0),
+    reprimandsCount: Math.max(0, Number(row.reprimands_count) || 0),
+    warningsLocked: row.warnings_locked === true,
   };
 }
 

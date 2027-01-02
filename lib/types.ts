@@ -38,6 +38,12 @@ export interface UserRow {
   password: string;
   role: Role | string;
   legacy_permissions: Record<string, boolean> | null;
+  /** Дисциплинарные взыскания: предупреждения (лимит 3) */
+  warnings_count?: number | null;
+  /** Дисциплинарные взыскания: выговоры (лимит 3) */
+  reprimands_count?: number | null;
+  /** Бессрочная блокировка выдачи предупреждений (лимит 3/3 достигнут) */
+  warnings_locked?: boolean | null;
   created_at: string;
 }
 
