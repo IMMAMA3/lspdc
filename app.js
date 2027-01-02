@@ -117,6 +117,26 @@ const PTD_RANK_ORDER = [
    CSS-переменные. Здесь берём тот же объект синхронно — без мигания. */
 const bootSiteConfig = (typeof window !== "undefined" && window.LSPD_SITE && window.LSPD_SITE.config) || null;
 
+/* Гарантированное снятие экрана LSPD OS // SYNC: даже если конфиг
+   не пришёл или упал с TypeError — через 2.5 с показываем интерфейс
+   с безопасными настройками по умолчанию. */
+if (typeof window !== "undefined") {
+  setTimeout(() => {
+    try {
+      document.documentElement.removeAttribute("data-site-boot");
+      if (window.LSPD_SITE && typeof window.LSPD_SITE.hydrate === "function") window.LSPD_SITE.hydrate();
+      hideBootOverlay();
+      const authScreen = document.getElementById("authScreen");
+      const appScreen = document.getElementById("appScreen");
+      if (authScreen && appScreen && authScreen.classList.contains("hidden") && appScreen.classList.contains("hidden")) {
+        showAuth();      // ни один экран не показан — открываем вход
+      }
+    } catch (error) {
+      console.error("[boot] снятие прелоадера:", error);
+    }
+  }, 2500);
+}
+
 /* ---------- Состояние (зеркало данных сервера) ---------- */
 const S = {
   profile: null,   // профиль текущего пользователя (таблица users)
@@ -4635,7 +4655,12 @@ function openDeduct(userId) {
 /* ---------- Инициализация ---------- */
 // Конфигуратор сайта: берём уже применённый bootstrap-конфиг (SSR/кэш),
 // подписываемся на фоновые обновления и снимаем анти-мерцающий экран.
-applySiteConfig(S.siteConfig, { rerender: false });
+try {
+  applySiteConfig(S.siteConfig, { rerender: false });
+} catch (error) {
+  console.error("[site_config] применение дефолтов:", error);
+  S.siteConfig = normSiteConfig(SITE_DEFAULTS);
+}
 if (typeof window !== "undefined" && window.LSPD_SITE && window.LSPD_SITE.subscribe) {
   window.LSPD_SITE.subscribe(cfg => applySiteConfig(cfg));
 }

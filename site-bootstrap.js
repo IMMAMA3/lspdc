@@ -16,7 +16,46 @@
   var CACHE_KEY = "lspdc_site_config_v1";
   var CACHE_AT_KEY = "lspdc_site_config_at_v1";
   var DEFAULT_ACCENT = "#3B82F6";
-  var BOOT_TIMEOUT_MS = 3000;
+  var BOOT_TIMEOUT_MS = 2500;
+
+  /* Полный набор дефолтов: старый кэш/БД без новых полей не должен ломать UI */
+  var DEFAULTS = {
+    theme: { accent: DEFAULT_ACCENT, preset: "lspd" },
+    background: { style: "graphite" },
+    particles: "off",
+    ticker: { enabled: false, color: "blue", text: "" },
+    lockdown: false,
+    motion: "default",
+    brand: { logo: "LSPD Center", subtitle: "Evolve RP · Saint-Louis", terminal: "LSPD OS" },
+    sounds: { enabled: false, click: true, notify: true, login: true, volume: 65 },
+    serverInfo: { enabled: false, ip: "", sheriff: "", curator: "", commander: "", forum: "", discord: "" },
+    maintenance: { enabled: false, reason: "", until: "", allowCurator: true },
+    geometry: { secondary: "#8B5CF6", radius: 12, borderIntensity: 10, density: "normal", fontScale: 100, navbar: "sticky" },
+    interactive: { cursorSpotlight: false, scanlines: false, easterEgg: true },
+    countdown: { title: "", until: "" },
+    poll: { question: "", options: [] },
+    recruit: { academyOpen: true, contractOpen: true, minLvlAcademy: 1, minLvlContract: 1, cooldownMin: 15 },
+    social: { url: "", label: "" },
+    staff: { mvp: "" },
+    payout: { baseExam: 0, multiplier: 1, strictProof: false },
+    notify: { pushToasts: true },
+    security: { watermark: false },
+    config: { version: 1 },
+  };
+
+  /** Глубокий мерж загруженного конфига с дефолтами (вложенные объекты). */
+  function deepMerge(base, loaded) {
+    var out = {};
+    var key;
+    for (key in base) if (Object.prototype.hasOwnProperty.call(base, key)) out[key] = base[key];
+    if (!isObject(loaded)) return out;
+    for (key in loaded) {
+      if (!Object.prototype.hasOwnProperty.call(loaded, key)) continue;
+      var value = loaded[key];
+      out[key] = isObject(base[key]) && isObject(value) ? deepMerge(base[key], value) : value;
+    }
+    return out;
+  }
 
   var root = document.documentElement;
   var listeners = [];
@@ -58,8 +97,9 @@
   };
 
   /** Применяет только то, что доступно до парсинга <body>: CSS-переменные и data-атрибуты. */
-  function apply(config) {
-    if (!isObject(config)) return;
+  function apply(raw) {
+    if (!isObject(raw)) return;
+    var config = deepMerge(DEFAULTS, raw);   // новые поля всегда существуют
     var theme = isObject(config.theme) ? config.theme : {};
     var accent = hexOf(theme.accent, DEFAULT_ACCENT);
     var rgb = rgbOf(accent);
@@ -137,7 +177,7 @@
 
   function hydrate() {
     state.hydrateRequested = true;
-    if (state.config) reveal();
+    reveal();               // экран LSPD OS // SYNC снимается всегда
   }
 
   /** /api/db на Vercel; с github.io/localhost — абсолютный домен проекта. */
@@ -190,26 +230,40 @@
     hold("pending"); // стандартный дизайн не показываем ни кадра
   }
 
-  // Страховка: даже если модуль страницы не загрузился, сайт не останется скрытым.
+  // Страховка: даже если модуль страницы не загрузился или запрос завис,
+  // прелоадер снимается не позже 2.5 секунды (интерфейс — с дефолтами).
   state.timer = window.setTimeout(function () {
     reveal();
-  }, initial ? BOOT_TIMEOUT_MS : BOOT_TIMEOUT_MS + 1500);
+  }, BOOT_TIMEOUT_MS);
 
   // Если конфиг пришёл с сервера (SSR-инъекция) — сеть не нужна: он самый свежий.
   if (serverConfig) {
-    state.ready = Promise.resolve(serverConfig);
+    state.ready = Promise.resolve(state.config || serverConfig);
   } else {
-    state.ready = fetchConfig().then(function (remote) {
-      if (remote) {
-        apply(remote);
-        state.source = "network";
-        writeCache(remote);
-        emit();
-      }
-      if (!state.config) return null;
-      if (state.hydrateRequested) reveal();
-      return state.config;
-    });
+    try {
+      state.ready = fetchConfig()
+        .then(function (remote) {
+          if (remote) {
+            apply(remote);
+            state.source = "network";
+            writeCache(state.config);
+            emit();
+          }
+          return state.config;
+        })
+        .catch(function (error) {
+          console.error("[site-bootstrap]", error);
+          return state.config;
+        })
+        .then(function (config) {
+          if (state.hydrateRequested) reveal();
+          return config;
+        });
+    } catch (error) {
+      console.error("[site-bootstrap]", error);
+      state.ready = Promise.resolve(state.config);
+      reveal();
+    }
   }
 
   function subscribe(listener) {
