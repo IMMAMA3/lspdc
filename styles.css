@@ -274,11 +274,13 @@ html{scroll-padding-top:120px}
 .nc-when{color:#94A3B8;font-weight:500;font-variant-numeric:tabular-nums}
 /* Название новой должности — мини-бейдж */
 .nc-badge{
-  display:inline-block;padding:1px 7px;border-radius:6px;
-  font:600 11.5px/1.6 "Segoe UI",sans-serif;color:#60A5FA;
+  display:inline-flex;align-items:center;vertical-align:middle;white-space:nowrap;
+  padding:1px 8px;border-radius:7px;
+  font:600 11.5px/1.5 "Segoe UI",sans-serif;color:#60A5FA;
   background:rgba(59,130,246,.14);border:1px solid rgba(59,130,246,.32);
 }
 .nc-plain{color:#E6EAF2;font-weight:600}
+.nc-sub{margin-top:4px;font:600 11.5px/1.4 "Segoe UI",sans-serif;color:var(--muted)}
 .nc-reason{
   margin-top:6px;font:600 11.5px/1.5 "Segoe UI",sans-serif;color:#FDA4AF;
   word-break:break-word;
@@ -1307,7 +1309,14 @@ html[data-density="compact"] .content{gap:12px}
 html[data-density="compact"] .card{padding:18px}
 html[data-density="compact"] .glass.card{padding:16px}
 html[data-density="compact"] table td,html[data-density="compact"] table th{padding:8px 10px}
-body{zoom:var(--font-scale,1)}
+/* Масштаб шрифта применяем только к контенту — шапка остаётся ровной */
+.content{zoom:var(--font-scale,1)}
+/* Ровная линия навигации: одинаковая высота кнопок и иконок */
+.nav-main{align-items:center}
+.nav-item{align-self:center;height:38px}
+.nav-btn{align-self:center;height:36px;padding:0 11px}
+.nav-btn .nav-label{line-height:1;display:inline-flex;align-items:center}
+.nav-btn .nav-ico{display:block}
 html[data-navbar="floating"] .topbar{
   margin-top:22px;border-radius:18px;
   box-shadow:0 16px 36px rgba(4,6,10,.5);

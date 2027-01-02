@@ -695,6 +695,7 @@ function notifHtml(n) {
   const iso = n?.createdAt ? new Date(n.createdAt).toISOString() : "";
 
   let title = "";
+  let sub = "";
   if (p.kind === "approved" || p.kind === "rejected") {
     const [when, ...rest] = p.detail.split(/,\s*/);
     const exam = rest.join(", ");
@@ -705,8 +706,8 @@ function notifHtml(n) {
     title = `<b class="nc-nick">${esc(p.nick)}</b>, ваш отчёт${details} ` +
       `<span class="${p.kind === "approved" ? "nc-ok" : "nc-bad"}">${statusText}</span>`;
   } else if (p.kind === "role") {
-    title = `<b class="nc-nick">${esc(p.nick)}</b>, твоя должность изменена на: ` +
-      `<span class="nc-badge">${esc(p.badge)}</span>`;
+    title = `<b class="nc-nick">${esc(p.nick)}</b> <span class="nc-badge">${esc(p.badge)}</span>`;
+    sub = `<div class="nc-sub">твоя должность изменена</div>`;
   } else {
     title = `<span class="nc-plain">${esc(n?.message || "")}</span>`;
   }
@@ -719,6 +720,7 @@ function notifHtml(n) {
 
   return `<article class="notif-card ${p.kind}${unread ? " unread" : ""}">
       <div class="nc-title">${title}</div>
+      ${sub}
       ${reason}
       <div class="notif-meta">
         ${actor}
