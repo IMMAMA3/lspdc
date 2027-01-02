@@ -142,8 +142,9 @@ const S = {
   rbac: null,     // метаданные RBAC от сервера (positions/perms)
   prefixes: null, // дизайн префиксов (бейджей) должностей из app_settings
   /* Уведомления (колокольчик в шапке): новые сверху + число непрочитанных.
-     Загрузка — при открытии /ptd и при клике на колокольчик (без поллинга). */
-  notif: { rows: [], unread: 0, status: "idle", error: null, loadedAt: 0, open: false },
+     seen — id, уже показанные в этой сессии (для push-тостов);
+     pollBusy — защита от наложения фоновых запросов. */
+  notif: { rows: [], unread: 0, status: "idle", error: null, loadedAt: 0, open: false, seen: new Set(), pollBusy: false },
   siteConfig: normSiteConfig(bootSiteConfig || SITE_DEFAULTS), // конфигуратор сайта (SSR/кэш → site_config)
   siteLoaded: false, // конфигурация получена с сервера
   soundSeen: null,   // счётчики «новых» заявок/отчётов для звука уведомления
@@ -455,14 +456,103 @@ function bindUserPill() {
    («Прочитать все»). Загрузка: при открытии /ptd и при клике на
    колокольчик. Бесконечного поллинга нет — только эти два события. */
 
-const notifHtml = n => `
-  <div class="notif-item${n.isRead ? "" : " unread"}">
-    <span class="notif-dot" aria-hidden="true"></span>
-    <div class="notif-body">
-      <div class="notif-text">${esc(n.message || "")}</div>
-      <div class="notif-time">${esc(n.createdAt ? fmt(n.createdAt) : "—")}</div>
-    </div>
-  </div>`;
+/* ------------------------------------------------------------
+   Тактическая карточка уведомления
+   ------------------------------------------------------------
+   Тексты создаются сервером строго по шаблонам (lib/ops.ts):
+     · «{Ник}, твоя должность изменена на: {Должность}. Изменил: {Ник}»
+     · «{Ник}, ваш отчёт ({ДД.ММ, тип}) был одобрен. Рассмотрел: {Ник}»
+     · «{Ник}, ваш отчёт ({ДД.ММ, тип}) был отклонён. Рассмотрел: {Ник}. Причина: …»
+   Разбираем строку на акценты: ник получателя, статус, должность,
+   детали в скобках, автор решения и причина. Тип берём из `type`
+   (role / report-approved / report-rejected; понимаем и role_change /
+   report_approved), а при его отсутствии — из самого текста. */
+
+const NOTIF_ROLE_RE = /^(.+?), твоя должность изменена на: (.+?)\. Изменил: (.+)$/;
+const NOTIF_REPORT_RE = /^(.+?), ваш отчёт \((.+?)\) (был одобрен|был отклонён)\. Рассмотрел: ([\s\S]*?)(?:\. Причина: ([\s\S]+))?$/;
+
+/* Инлайновые иконки в стиле lucide (в проекте нет React — только SVG) */
+const NOTIF_SVG = {
+  shieldCheck: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"
+    stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/></svg>`,
+  userCheck: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"
+    stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><polyline points="16 11 18 13 22 9"/></svg>`,
+};
+
+/* Разбор уведомления: kind (approved | rejected | role | info) + части текста */
+function notifParse(n) {
+  const message = String(n?.message || "");
+  const type = String(n?.type || "info").toLowerCase().replace(/_/g, "-");
+  const out = { kind: "info", nick: "", badge: "", detail: "", actor: "", action: "", reason: "" };
+
+  if (type === "role" || type === "role-change") out.kind = "role";
+  else if (type === "report-approved") out.kind = "approved";
+  else if (type === "report-rejected") out.kind = "rejected";
+
+  const role = NOTIF_ROLE_RE.exec(message);
+  if (role) {
+    return { ...out, kind: "role", nick: role[1], badge: role[2], actor: role[3], action: "Изменил" };
+  }
+  const report = NOTIF_REPORT_RE.exec(message);
+  if (report) {
+    return {
+      ...out,
+      kind: report[3] === "был одобрен" ? "approved" : "rejected",
+      nick: report[1],
+      detail: report[2],
+      actor: String(report[4] || "").trim(),
+      action: "Рассмотрел",
+      reason: String(report[5] || "").trim(),
+    };
+  }
+  // Текст не по шаблону (служебное уведомление): тип берём из поля type
+  if (/был одобрен/.test(message)) out.kind = "approved";
+  else if (/был отклонён/.test(message)) out.kind = "rejected";
+  else if (/твоя должность изменена/.test(message)) out.kind = "role";
+  return out;
+}
+
+/* Карточка уведомления: грань-акцент по статусу, акценты в тексте,
+   выделение непрочитанных и мета-строка «автор решения + время». */
+function notifHtml(n) {
+  const p = notifParse(n);
+  const unread = !n?.isRead;
+  const stamp = n?.createdAt ? fmt(n.createdAt) : "—";
+  const iso = n?.createdAt ? new Date(n.createdAt).toISOString() : "";
+
+  let title = "";
+  if (p.kind === "approved" || p.kind === "rejected") {
+    const [when, ...rest] = p.detail.split(/,\s*/);
+    const exam = rest.join(", ");
+    const details = p.detail
+      ? ` <span class="nc-detail">(<span class="nc-when">${esc(when)}</span>${exam ? `, ${esc(exam)}` : ""})</span>`
+      : "";
+    const statusText = p.kind === "approved" ? "был одобрен" : "был отклонён";
+    title = `<b class="nc-nick">${esc(p.nick)}</b>, ваш отчёт${details} ` +
+      `<span class="${p.kind === "approved" ? "nc-ok" : "nc-bad"}">${statusText}</span>`;
+  } else if (p.kind === "role") {
+    title = `<b class="nc-nick">${esc(p.nick)}</b>, твоя должность изменена на: ` +
+      `<span class="nc-badge">${esc(p.badge)}</span>`;
+  } else {
+    title = `<span class="nc-plain">${esc(n?.message || "")}</span>`;
+  }
+
+  const reason = p.reason ? `<div class="nc-reason">Причина: ${esc(p.reason)}</div>` : "";
+  const actor = p.actor
+    ? `<span class="nc-actor">${p.kind === "role" ? NOTIF_SVG.userCheck : NOTIF_SVG.shieldCheck}` +
+      `${esc(p.action)}: <b>${esc(p.actor)}</b></span>`
+    : `<span class="nc-actor nc-muted">${NOTIF_SVG.shieldCheck}Система</span>`;
+
+  return `<article class="notif-card ${p.kind}${unread ? " unread" : ""}">
+      <div class="nc-title">${title}</div>
+      ${reason}
+      <div class="notif-meta">
+        ${actor}
+        <time class="nc-time"${iso ? ` datetime="${iso}"` : ""}>${esc(stamp)}</time>
+      </div>
+      ${unread ? `<span class="nc-ping ${p.kind}" title="Непрочитанное" aria-label="Непрочитанное"></span>` : ""}
+    </article>`;
+}
 
 /* Счётчик на колокольчике: виден только при непрочитанных */
 function renderNotifBadge() {
@@ -490,25 +580,145 @@ function renderNotifList() {
   list.innerHTML = S.notif.rows.map(notifHtml).join("");
 }
 
+/* ------------------------------------------------------------
+   Push-уведомления: карточка в правом нижнем углу экрана
+   ------------------------------------------------------------
+   Показываем только те уведомления, которых ещё не было в этой
+   сессии (S.notif.seen). Живёт 6 секунд, закрывается крестиком,
+   при появлении — тихий сигнал, если Developer включил звуки. */
+
+const NOTIF_PUSH_TTL = 6000;   // 6 с на карточку
+const NOTIF_PUSH_MAX = 3;      // не больше трёх подряд
+let notifPushRoot = null;
+
+function ensureNotifPushRoot() {
+  if (typeof document === "undefined") return null;
+  let root = document.getElementById("notifPushRoot");
+  if (!root || typeof root.appendChild !== "function") {
+    if (typeof document.createElement !== "function") return null;
+    root = document.createElement("div");
+    root.id = "notifPushRoot";
+    root.className = "notif-push-root";
+    root.setAttribute("role", "region");
+    root.setAttribute("aria-label", "Новые уведомления");
+    if (document.body) document.body.appendChild(root);
+  }
+  notifPushRoot = root;
+  return root;
+}
+
+/* Push-карточка: та же тактическая вёрстка + крестик закрытия */
+function notifPushHtml(n) {
+  return `<div class="notif-push" role="status" aria-live="polite">
+      <button class="notif-push-close" type="button" data-notif-close aria-label="Закрыть уведомление" title="Закрыть">×</button>
+      ${notifHtml(n)}
+    </div>`;
+}
+
+function dismissPush(el) {
+  if (!el || el.classList.contains("out")) return;
+  el.classList.add("out");
+  setTimeout(() => { if (el.remove) el.remove(); }, 260);
+}
+
+/* Показ push-карточек: initial — при открытии страницы (максимум одна) */
+function pushNotify(list, { initial = false } = {}) {
+  const items = (Array.isArray(list) ? list : [])
+    .filter(item => item && item.isRead === false)
+    .slice(0, initial ? 1 : NOTIF_PUSH_MAX);
+  if (!items.length) return;
+
+  const root = ensureNotifPushRoot();
+  if (!root) return;
+
+  items.forEach((item, index) => {
+    const el = document.createElement("div");
+    el.className = "notif-push-item";
+    el.innerHTML = notifPushHtml(item);
+    root.appendChild(el);
+
+    // Старше трёх карточек не держим
+    const all = root.querySelectorAll ? root.querySelectorAll(".notif-push-item") : [];
+    if (all.length > NOTIF_PUSH_MAX) {
+      for (let i = 0; i <= all.length - NOTIF_PUSH_MAX - 1; i++) dismissPush(all[i]);
+    }
+
+    if (typeof requestAnimationFrame === "function") requestAnimationFrame(() => el.classList.add("in"));
+    else el.classList.add("in");
+
+    const close = el.querySelector ? el.querySelector("[data-notif-close]") : null;
+    if (close) close.onclick = () => dismissPush(el);
+
+    setTimeout(() => dismissPush(el), NOTIF_PUSH_TTL + index * 250);
+  });
+
+  sounds.notify(); // тихий двухнотный сигнал, если звуки включены Developer'ом
+}
+
+/* ------------------------------------------------------------
+   Фоновая проверка непрочитанных (раз в 18 с, только активная вкладка)
+   ------------------------------------------------------------ */
+
+const NOTIF_POLL_MS = 18000;
+let notifPollTimer = null;
+let notifVisibilityBound = false;
+
+const notifTabVisible = () => {
+  try { return typeof document === "undefined" || document.visibilityState !== "hidden"; }
+  catch { return true; }
+};
+
+function stopNotifPolling() {
+  if (notifPollTimer) { clearInterval(notifPollTimer); notifPollTimer = null; }
+}
+
+function startNotifPolling() {
+  stopNotifPolling();
+  const tick = () => {
+    if (!S.profile || !S.inApp) return;
+    if (!notifTabVisible()) return;          // вкладка в фоне — запросы не шлём
+    if (S.notif.pollBusy) return;            // предыдущий запрос ещё в полёте
+    S.notif.pollBusy = true;
+    loadNotifications({ silent: true }).finally(() => { S.notif.pollBusy = false; });
+  };
+  notifPollTimer = setInterval(tick, NOTIF_POLL_MS);
+  if (!notifVisibilityBound && typeof document !== "undefined" && document.addEventListener) {
+    notifVisibilityBound = true;
+    document.addEventListener("visibilitychange", () => { if (notifTabVisible()) tick(); });
+  }
+}
+
 /* Загрузка уведомлений с сервера (silent — без скелетона при обновлении) */
 async function loadNotifications({ silent = false } = {}) {
   if (!S.profile) return;
-  if (!silent) { S.notif.status = "loading"; S.notif.error = null; renderNotifList(); }
+  if (!silent) { S.notif.status = "loading"; renderNotifList(); }
   try {
     const res = await dbCall({ op: "notifications", limit: 40 }, { timeout: 8000, retries: 1 });
-    S.notif.rows = Array.isArray(res?.notifications) ? res.notifications : [];
+    const rows = Array.isArray(res?.notifications) ? res.notifications : [];
+    const booted = S.notif.status === "ready";           // уже был успешный снимок
+    const fresh = rows.filter(item => item?.id && !S.notif.seen.has(item.id));
+    rows.forEach(item => { if (item?.id) S.notif.seen.add(item.id); });
+
+    S.notif.rows = rows;
     S.notif.unread = Math.max(0, Number(res?.unread) || 0);
     S.notif.status = "ready";
     S.notif.error = null;
     S.notif.loadedAt = Date.now();
+
+    renderNotifBadge();
+    renderNotifList();
+    if (fresh.length) pushNotify(fresh, { initial: !booted });   // новые — push-карточкой
   } catch (ex) {
     S.notif.status = "error";
-    S.notif.error = ex?.code === "schema"
-      ? "Таблица notifications не создана — выполните supabase/schema.sql"
-      : (ex?.message || "Не удалось загрузить уведомления");
+    // При фоновой проверке не затираем уже показанный список ошибкой
+    if (!silent || !S.notif.rows.length) {
+      S.notif.error = ex?.code === "schema"
+        ? "Таблица notifications не создана — выполните supabase/schema.sql"
+        : (ex?.message || "Не удалось загрузить уведомления");
+    }
+    renderNotifBadge();
+    renderNotifList();
   }
-  renderNotifBadge();
-  renderNotifList();
 }
 
 /* «Прочитать все»: обнуляет счётчик и выделение (Supabase → is_read = true) */
@@ -912,6 +1122,7 @@ function doLogout() {
   closeUserMenu(); // меню профиля закрываем сразу
   closeNotif();    // и выпадающий список уведомлений
   stopPolling(); // опрос сервера прежнего пользователя останавливаем
+  stopNotifPolling(); // фоновую проверку уведомлений тоже
   // Серверная сессия хранится в подписанном токене: просим сервер удалить cookie
   fetch(apiBase() + "/api/auth/logout", { method: "POST", credentials: "include" }).catch(() => { });
   saveSessionToken(null); // долгоживущий токен сбрасываем и на клиенте
@@ -926,7 +1137,9 @@ function doLogout() {
   S.authFailures = 0;
   S.authGraceUntil = 0;
   // Уведомления предыдущего пользователя не показываем следующему
-  S.notif = { rows: [], unread: 0, status: "idle", error: null, loadedAt: 0, open: false };
+  S.notif = { rows: [], unread: 0, status: "idle", error: null, loadedAt: 0, open: false, seen: new Set(), pollBusy: false };
+  const pushRoot = document.getElementById("notifPushRoot");
+  if (pushRoot) pushRoot.innerHTML = "";   // убираем всплывшие push-карточки
   renderNotifBadge();
   renderNotifList();
   S.view = "dash"; // экран входа живёт по адресу /ptd
@@ -994,8 +1207,9 @@ function enterApp() {
     renderNav();
     renderView();
     refetchReports(); // загрузка отчётов под новые права (профиль уже известен)
-    // Уведомления (колокольчик): читаем один раз при открытии /ptd
+    // Уведомления: первый снимок при открытии /ptd + фоновая проверка (18 с)
     loadNotifications();
+    startNotifPolling();
     // Матрица прав из БД: после ответа уточняем набор вкладок и перерисовываем
     loadRbac().then(() => { renderNav(); safeRenderView(); });
     // Дизайн префиксов (бейджей должностей) — шапка профиля и таблицы

@@ -233,26 +233,106 @@ html{scroll-padding-top:120px}
 }
 .notif-read-all:hover{color:#93C5FD}
 .notif-read-all:focus-visible{outline:2px solid rgba(96,165,250,.65);outline-offset:3px;border-radius:4px}
-.notif-list{display:grid;gap:2px;align-content:start;overflow:auto;max-height:min(360px,60vh);padding:0}
-.notif-item{
-  position:relative;display:flex;gap:9px;padding:10px 11px;border-radius:10px;
-  border:1px solid transparent;background:transparent;
+.notif-list{display:grid;gap:8px;align-content:start;overflow:auto;max-height:min(380px,62vh);padding:0}
+
+/* --- Тактическая карточка уведомления: чёткие грани + акцент статуса --- */
+.notif-card{
+  position:relative;display:block;padding:14px;border-radius:12px;
+  background:#111318;border:1px solid rgba(255,255,255,.1);
+  border-left:2px solid rgba(255,255,255,.14);
+  transition:border-color .16s var(--ease), background .16s var(--ease), box-shadow .16s var(--ease);
 }
-.notif-item.unread{
-  background:rgba(92,147,232,.1);border-color:rgba(92,147,232,.28);
-}
-.notif-dot{
-  width:7px;height:7px;flex:0 0 7px;margin-top:6px;border-radius:50%;
-  background:transparent;box-shadow:inset 0 0 0 1px var(--stroke-2);
-}
-.notif-item.unread .notif-dot{background:#F43F5E;box-shadow:0 0 0 1px rgba(244,63,94,.45)}
-.notif-body{display:grid;gap:4px;min-width:0}
-.notif-text{
-  font:600 12.5px/1.45 "Segoe UI",sans-serif;color:var(--ink);
+.notif-card:hover{border-color:rgba(255,255,255,.2);border-left-color:rgba(255,255,255,.3)}
+/* Левая грань-акцент по статусу события */
+.notif-card.approved{border-left-color:#10B981}
+.notif-card.rejected{border-left-color:#F43F5E}
+.notif-card.role{border-left-color:#3B82F6}
+.notif-card.approved:hover{border-left-color:#34D399}
+.notif-card.rejected:hover{border-left-color:#FB7185}
+.notif-card.role:hover{border-left-color:#60A5FA}
+/* Непрочитанное: лёгкая подсветка фона + цветная точка справа сверху */
+.notif-card.unread{background:rgba(255,255,255,.03)}
+.notif-card.unread .nc-title{padding-right:12px}
+
+.nc-title{
+  font:600 12.5px/1.5 "Segoe UI",sans-serif;color:#E6EAF2;
   word-break:break-word;
 }
-.notif-item.unread .notif-text{font-weight:700}
-.notif-time{font:600 10.5px/1 "Segoe UI",sans-serif;color:var(--muted);letter-spacing:.2px}
+.nc-nick{color:#FFF;font-weight:600}
+.nc-ok{color:#34D399;font-weight:600}
+.nc-bad{color:#FB7185;font-weight:600}
+.nc-detail{color:#CBD5E1;font-weight:500}
+.nc-when{color:#94A3B8;font-weight:500;font-variant-numeric:tabular-nums}
+/* Название новой должности — мини-бейдж */
+.nc-badge{
+  display:inline-block;padding:1px 7px;border-radius:6px;
+  font:600 11.5px/1.6 "Segoe UI",sans-serif;color:#60A5FA;
+  background:rgba(59,130,246,.14);border:1px solid rgba(59,130,246,.32);
+}
+.nc-plain{color:#E6EAF2;font-weight:600}
+.nc-reason{
+  margin-top:6px;font:600 11.5px/1.5 "Segoe UI",sans-serif;color:#FDA4AF;
+  word-break:break-word;
+}
+
+/* Нижняя строка мета-данных: автор решения + точное время */
+.notif-meta{
+  display:flex;align-items:center;justify-content:space-between;gap:10px;
+  margin-top:8px;padding-top:8px;border-top:1px solid rgba(255,255,255,.06);
+  font:600 12px/1.2 "Segoe UI",sans-serif;color:#94A3B8;
+}
+.nc-actor{display:inline-flex;align-items:center;gap:5px;min-width:0}
+.nc-actor svg{width:14px;height:14px;flex:0 0 14px;opacity:.85}
+.nc-actor b{
+  color:#E2E8F0;font-weight:500;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+}
+.nc-actor.nc-muted{color:#64748B}
+.nc-time{
+  font:600 11px/1 ui-monospace,Consolas,"Courier New",monospace;
+  color:#64748B;font-variant-numeric:tabular-nums;white-space:nowrap;
+}
+/* Индикатор непрочитанного */
+.nc-ping{
+  position:absolute;top:10px;right:10px;width:7px;height:7px;border-radius:50%;
+  background:#60A5FA;box-shadow:0 0 0 3px rgba(96,165,250,.16);
+}
+.nc-ping.approved{background:#10B981;box-shadow:0 0 0 3px rgba(16,185,129,.16)}
+.nc-ping.rejected{background:#F43F5E;box-shadow:0 0 0 3px rgba(244,63,94,.16)}
+
+/* ---------- Push-уведомления: правый нижний угол экрана ---------- */
+.notif-push-root{
+  position:fixed;bottom:20px;right:20px;z-index:210;
+  display:grid;gap:10px;justify-items:end;pointer-events:none;
+  max-width:min(384px,calc(100vw - 24px));
+}
+.notif-push{position:relative;width:320px;max-width:calc(100vw - 24px);pointer-events:auto}
+@media(min-width:640px){.notif-push{width:384px}}
+.notif-push-item{
+  opacity:0;transform:translateY(10px);
+  transition:opacity .2s var(--ease), transform .2s var(--ease);
+}
+.notif-push-item.in{opacity:1;transform:translateY(0)}
+.notif-push-item.out{opacity:0;transform:translateY(6px)}
+/* Карточка в push-стиле: чёткая грань-акцент + глубокая тень */
+.notif-push .notif-card{
+  padding:14px;border-radius:12px;background:#111318;
+  border:1px solid rgba(255,255,255,.1);
+  box-shadow:0 20px 44px rgba(4,6,10,.62), 0 0 0 1px rgba(255,255,255,.03);
+}
+.notif-push .notif-card.unread{background:#111318}
+.notif-push .nc-ping{display:none}                       /* точка не нужна: карточка и есть сигнал */
+.notif-push .nc-title{padding-right:22px}                /* место под крестик */
+.notif-push-close{
+  position:absolute;top:8px;right:8px;z-index:2;width:22px;height:22px;
+  display:grid;place-items:center;padding:0;border-radius:7px;
+  border:1px solid transparent;background:transparent;color:#94A3B8;
+  font:700 15px/1 "Segoe UI",sans-serif;cursor:pointer;
+  transition:background .16s var(--ease), border-color .16s var(--ease), color .16s var(--ease);
+}
+.notif-push-close:hover{background:rgba(255,255,255,.08);border-color:rgba(255,255,255,.16);color:#E2E8F0}
+.notif-push-close:focus-visible{outline:2px solid rgba(92,147,232,.6);outline-offset:2px}
+
 .notif-empty{
   padding:22px 14px;text-align:center;
   font:600 12.5px/1.5 "Segoe UI",sans-serif;color:var(--muted);
@@ -648,6 +728,8 @@ tbody tr:hover{background:rgba(92,147,232,.05);box-shadow:inset 2px 0 0 var(--bl
 /* Мобильные: карточки вместо таблиц + удобные тосты */
 @media(max-width:767px){
   .toast-root{left:12px;right:12px;bottom:12px;max-width:none}
+  .notif-push-root{left:12px;right:12px;bottom:12px;max-width:none;justify-items:stretch}
+  .notif-push{width:100%;max-width:none}
   .toast{font-size:13px}
   .table-wrap.cardify tr{gap:8px}
   .table-wrap.cardify td[data-l="Сотрудник"]{align-items:flex-start}
