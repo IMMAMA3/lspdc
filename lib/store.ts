@@ -213,6 +213,14 @@ export async function deleteReport(id: string): Promise<void> {
   if (error) throw dbError(error, "reports");
 }
 
+/** Полное удаление заявки (Академия / Контракт) из базы. */
+export async function deleteApplication(id: string): Promise<void> {
+  const key = String(id || "").trim();
+  if (!key) throw new DbError("Некорректный идентификатор заявки.", "invalid-argument");
+  const { error } = await sb().from("applications").delete().eq("id", key);
+  if (error) throw dbError(error, "applications");
+}
+
 /* ======================== balances / history ======================== */
 
 export async function selectBalances(): Promise<BalanceRow[]> {

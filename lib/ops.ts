@@ -30,6 +30,7 @@ import { applicationCode, hashPassword, isUuid, readSessionToken, sha256Hex, sig
 import { normalizePrefixes, PREFIX_SETTING_KEY } from "./prefixDesign";
 import { normalizeSiteConfig, SITE_CONFIG_KEY } from "./siteConfig";
 import {
+  deleteApplication,
   deleteReport,
   deleteUser,
   findApplicationByNick,
@@ -206,6 +207,19 @@ async function notify(userId: unknown, message: string, type = "info"): Promise<
   const key = rawNick(userId);
   if (!key || !message) return;
   await insertNotification({ userId: key, message, type }).catch(() => {});
+}
+
+/** Аудит-запись об удалении: «{Ник} удалил отчёт/заявку #ID». */
+async function audit(action: string, se: Session): Promise<void> {
+  const nick = rawNick(se.profile?.nickname);
+  await insertHistory({
+    userId: se.userId,
+    userName: nick,
+    amount: 0,
+    type: "audit",
+    reason: `${nick} ${action}`,
+    by: nick,
+  }).catch(() => {});
 }
 
 /* ----------------------------- Вход ----------------------------- */
@@ -574,6 +588,8 @@ export const opDelete: OpFn = async (se, body) => {
   const col = String(body?.col || "");
   const id = String(body?.id || "");
   const p = se.profile as UserRow;
+  /* Полное удаление записей разрешено Developer (99) и Curator of PTD (7) */
+  const mayWipe = isDev(p) || positionOf(p) === "curator";
 
   if (col === "users") {
     const target = await getUserById(id);
@@ -587,10 +603,21 @@ export const opDelete: OpFn = async (se, body) => {
   }
 
   if (col === "reports") {
+    if (!mayWipe) return deny("Удалять отчёты может только Developer или Curator of PTD.");
     const current = await getReport(id);
     if (!current) return fail("not-found", "Отчёт не найден.", 404);
-    if (!isDev(p)) return deny("Удалять отчёты может только разработчик.");
     await deleteReport(id);
+    await audit(`удалил отчёт #${id.slice(0, 5).toUpperCase()}`, se);
+    return ok(true);
+  }
+
+  if (col === "applications") {
+    if (!mayWipe) return deny("Удалять заявки может только Developer или Curator of PTD.");
+    const kind = kindOf(body?.kind) ? kindOf(body.kind)!.key : String(body?.kind || "academy");
+    const current = await getApplication(kind, id);
+    if (!current) return fail("not-found", "Заявка не найдена.", 404);
+    await deleteApplication(current.id);
+    await audit(`удалил заявку #${String(current.id).slice(0, 5).toUpperCase()}`, se);
     return ok(true);
   }
 
