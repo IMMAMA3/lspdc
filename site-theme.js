@@ -240,6 +240,22 @@ export function applyTheme(config, root) {
    ============================================================ */
 
 const particleRuns = new WeakMap();
+let particlePauseBound = false;
+
+/* Пауза частиц при скрытии вкладки: анимации останавливаются, GPU отдыхает */
+function bindParticlePause() {
+  if (particlePauseBound) return;
+  if (typeof document === "undefined" || !document.addEventListener) return;
+  particlePauseBound = true;
+  const sync = () => {
+    const root = document.documentElement;
+    if (!root) return;
+    if (document.hidden) root.setAttribute("data-fx-paused", "");
+    else root.removeAttribute("data-fx-paused");
+  };
+  document.addEventListener("visibilitychange", sync);
+  sync();
+}
 
 export function applyParticles(config, doc) {
   const cfg = config || SITE_DEFAULTS;
@@ -267,7 +283,7 @@ export function applyParticles(config, doc) {
   particleRuns.set(box, signature);
 
   box.className = `site-particles particles-${style}`;
-  const count = (typeof window !== "undefined" && window.innerWidth) < 760 ? 14 : 28;
+  const count = (typeof window !== "undefined" && window.innerWidth) < 760 ? 12 : 22;
   const html = [];
   for (let i = 0; i < count; i++) {
     const size = style === "snow" ? 2 + Math.random() * 3 : 1.5 + Math.random() * 2;
@@ -281,6 +297,7 @@ export function applyParticles(config, doc) {
     );
   }
   box.innerHTML = html.join("");
+  bindParticlePause();
 }
 
 /* ============================================================

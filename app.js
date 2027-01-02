@@ -725,7 +725,7 @@ async function loadNotifications({ silent = false } = {}) {
     S.notif.loadedAt = Date.now();
 
     renderNotifBadge();
-    renderNotifList();
+    if (S.notif.open) renderNotifList();              // список перерисовываем только когда попап открыт
     if (fresh.length) pushNotify(fresh, { initial: !booted });   // новые — push-карточкой
   } catch (ex) {
     S.notif.status = "error";
