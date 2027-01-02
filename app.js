@@ -678,6 +678,7 @@ function pushNotify(list, { initial = false } = {}) {
     .slice(0, initial ? 1 : NOTIF_PUSH_MAX);
   if (!items.length) return;
 
+  if (S.siteConfig?.notify?.pushToasts === false) return;   // push выключен в конфигураторе
   const root = ensureNotifPushRoot();
   if (!root) return;
 
@@ -925,6 +926,7 @@ function applyVisuals(cfg) {
   try { applyTheme(cfg); } catch { /* тема не должна ломать интерфейс */ }
   try { applyParticles(cfg); } catch { /* частицы необязательны */ }
   applyBranding(cfg);
+  applyExtras(cfg);
   applyStatus(cfg);
   applyTickerBar(cfg);
   syncCountdownTimer();
@@ -1804,6 +1806,159 @@ function reportStats() {
   };
 }
 
+/* ============================================================
+   Расширенные фишки конфигуратора: водяной знак, пасхалка,
+   подсветка курсора, таймер и опрос на «Обзоре»
+   ============================================================ */
+
+const siteMvpNick = () => String(S.siteConfig?.staff?.mvp || "").trim().toLowerCase();
+const isMvp = nick => !!siteMvpNick() && String(nick || "").trim().toLowerCase() === siteMvpNick();
+
+function applyExtras(cfg) {
+  const c = cfg || S.siteConfig || {};
+  const nick = String(S.profile?.nickname || "");
+  let mark = document.getElementById("ptdWatermark");
+  if (c.security?.watermark && nick) {
+    if (!mark && document.body) {
+      mark = document.createElement("div");
+      mark.id = "ptdWatermark";
+      mark.className = "ptd-watermark";
+      mark.setAttribute("aria-hidden", "true");
+      document.body.appendChild(mark);
+    }
+    if (mark) mark.textContent = nick;
+  } else if (mark && mark.remove) mark.remove();
+  if (c.interactive?.easterEgg !== false) bindLogoEgg();
+  bindSpotlight();
+  startCountdownTicker();
+}
+
+let logoEggBound = false;
+function bindLogoEgg() {
+  if (logoEggBound || typeof document === "undefined") return;
+  const logo = document.querySelector && document.querySelector(".topbar .brand-link");
+  if (!logo) return;
+  logoEggBound = true;
+  let hits = 0, last = 0;
+  logo.addEventListener("click", e => {
+    if (S.siteConfig?.interactive?.easterEgg === false) return;
+    const now = Date.now();
+    if (now - last > 1500) hits = 0;
+    last = now;
+    if (++hits < 5) return;
+    hits = 0;
+    e.preventDefault();
+    confettiBurst();
+  });
+}
+
+function confettiBurst() {
+  if (typeof document === "undefined" || !document.body) return;
+  const box = document.createElement("div");
+  box.className = "ptd-confetti";
+  box.setAttribute("aria-hidden", "true");
+  const colors = ["var(--accent-color,#3B82F6)", "var(--secondary-color,#8B5CF6)", "#FCD34D"];
+  box.innerHTML = Array.from({ length: 28 }).map((_, i) =>
+    `<i style="--x:${Math.round(Math.random() * 100)}%;--d:${(Math.random() * 0.6).toFixed(2)}s;` +
+    `--r:${Math.round(Math.random() * 360)}deg;background:${colors[i % 3]}"></i>`).join("");
+  document.body.appendChild(box);
+  sounds.notify();
+  setTimeout(() => box.remove(), 1800);
+}
+
+let spotlightBound = false;
+function bindSpotlight() {
+  if (spotlightBound || typeof document === "undefined" || !document.addEventListener) return;
+  spotlightBound = true;
+  let frame = 0;
+  document.addEventListener("pointermove", e => {
+    if (!String(document.documentElement?.dataset?.fx || "").includes("spotlight")) return;
+    if (frame) return;
+    frame = requestAnimationFrame(() => {
+      frame = 0;
+      const el = e.target instanceof Element ? e.target.closest(".glass, .notif-card, .roster-card") : null;
+      if (!el) return;
+      const r = el.getBoundingClientRect();
+      el.style.setProperty("--mx", `${Math.round(e.clientX - r.left)}px`);
+      el.style.setProperty("--my", `${Math.round(e.clientY - r.top)}px`);
+    });
+  }, { passive: true });
+}
+
+/* Таймер обратного отсчёта (тик 1 c, только при активной вкладке) */
+let countdownTimer = null;
+function countdownText(ms) {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60);
+  return `${d}д ${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
+}
+function tickCountdowns() {
+  document.querySelectorAll("[data-countdown]").forEach(el => {
+    const until = Number(el.dataset.countdown) || 0;
+    el.textContent = countdownText(until - Date.now());
+  });
+}
+function startCountdownTicker() {
+  if (countdownTimer) return;
+  countdownTimer = setInterval(() => {
+    if (typeof document !== "undefined" && document.hidden) return;
+    if (document.querySelector("[data-countdown]")) tickCountdowns();
+  }, 1000);
+}
+
+/* Быстрый опрос: голос в localStorage, проценты — от общего числа */
+const POLL_KEY = "lspd_poll_v1";
+function pollState(count) {
+  try {
+    const raw = JSON.parse(localStorage.getItem(POLL_KEY) || "{}");
+    const votes = Array.isArray(raw.votes) ? raw.votes.slice(0, count).map(n => Number(n) || 0) : [];
+    while (votes.length < count) votes.push(0);
+    return { my: Number.isInteger(raw.my) ? raw.my : -1, votes };
+  } catch { return { my: -1, votes: new Array(count).fill(0) }; }
+}
+function pollSave(state) { try { localStorage.setItem(POLL_KEY, JSON.stringify(state)); } catch { } }
+function pollVote(idx) {
+  const opts = (S.siteConfig?.poll?.options || []).filter(Boolean);
+  const state = pollState(opts.length);
+  if (state.my === idx) return;
+  if (state.my >= 0 && state.votes[state.my] > 0) state.votes[state.my]--;
+  state.votes[idx] = (state.votes[idx] || 0) + 1;
+  state.my = idx;
+  pollSave(state);
+  if (S.view === "dash") renderView();
+}
+
+function dashExtrasHtml() {
+  const c = S.siteConfig || {};
+  const parts = [];
+  const until = Date.parse(String(c.countdown?.until || ""));
+  if (Number.isFinite(until) && until > Date.now()) {
+    parts.push(`<div class="glass card ptd-countdown">
+      <span class="pc-label">${esc(c.countdown?.title || "До события")}</span>
+      <b class="pc-value" data-countdown="${until}">${esc(countdownText(until - Date.now()))}</b>
+    </div>`);
+  }
+  const opts = (c.poll?.options || []).filter(Boolean);
+  if (String(c.poll?.question || "").trim() && opts.length) {
+    const state = pollState(opts.length);
+    const total = state.votes.reduce((a, b) => a + b, 0);
+    const denom = total || 1;
+    parts.push(`<div class="glass card ptd-poll">
+      <b class="pp-question">${esc(c.poll.question)}</b>
+      <div class="pp-options">
+        ${opts.map((o, i) => {
+          const pct = Math.round((state.votes[i] || 0) / denom * 100);
+          return `<button class="pp-opt ${state.my === i ? "voted" : ""}" data-poll-vote="${i}">
+            <span class="pp-name">${esc(o)}</span><span class="pp-pct">${pct}%</span>
+            <i class="pp-bar" style="width:${pct}%"></i></button>`;
+        }).join("")}
+      </div>
+      <span class="hint">Голосов: ${total}</span>
+    </div>`);
+  }
+  return parts.join("");
+}
+
 function viewDash() {
   const s = reportStats();
   const scope = can("can_view_all_reports") ? "Все отчёты системы" : "Ваши отчёты";
@@ -1811,7 +1966,9 @@ function viewDash() {
   <div class="page-head">
     <h2 class="grad-text">Привет, ${esc(S.profile.name)}! 👋</h2>
     ${posBadge(S.profile)}
+    ${isMvp(nickOf(S.profile)) ? `<span class="chip mvp">MVP недели</span>` : ""}
   </div>
+  ${dashExtrasHtml()}
   ${S.siteConfig.lockdown ? `<div class="lockdown-banner">
     <span class="lockdown-banner-dot"></span>
     <b>CODE RED // TACTICAL ALERT</b>
@@ -2008,7 +2165,9 @@ function openReview(id, editMode, approveMode = false, rejectMode = false) {
 
   const title = approveMode ? "Одобрить отчёт" : rejectMode ? "Отклонить отчёт" : editable ? "Редактирование отчёта" : "Просмотр отчёта";
   const ex = examField();
-  const paid = approveMode && ex ? (S.payouts[r.answers?.[ex.id]] || 0) : 0;
+  const payCfg = S.siteConfig?.payout || {};
+  const basePay = Math.round((Number(payCfg.baseExam) || 0) * (Number(payCfg.multiplier) || 1));
+  const paid = approveMode ? ((ex ? (S.payouts[r.answers?.[ex.id]] || 0) : 0) || basePay) : 0;
 
   openModal(`
     <h3>${title}</h3>
@@ -2598,6 +2757,7 @@ function rosterCardHtml(u) {
       <span class="roster-avatar" aria-hidden="true">${ROSTER_SHIELD}</span>
       <div class="roster-id">
         <b class="roster-nick" title="${esc(nick)}">${esc(nick)}</b>
+        ${isMvp(nick) ? `<span class="chip mvp">MVP</span>` : ""}
         <span class="roster-date">В системе с ${esc(rosterDate(u.created_at))}</span>
       </div>
       ${me ? `<span class="roster-me" title="Это вы">вы</span>` : ""}
@@ -3827,7 +3987,7 @@ const siteFromLocalInput = value => {
   return Number.isFinite(ms) ? new Date(ms).toISOString() : "";
 };
 
-function siteSectionsHtml(cur) {
+function siteSectionsHtml(cur, tab = siteTab) {
   const sections = [
     siteCard(1, "Цветовая тема портала", "Accent Theme Engine: кнопки, рамки, индикаторы и активные вкладки используют выбранный акцент.", `
       <div class="sc-swatches">
@@ -3900,8 +4060,119 @@ function siteSectionsHtml(cur) {
         "Если выключено — доступ к сайту сохраняет только Developer")}
       <div class="sc-note danger">Перед включением проверьте, что у вас есть доступ Developer: выйти из портала игрокам можно одним тумблером.</div>`),
   ];
-  return sections.join("");
+  const order = { design: [1, 2, 3, 6, 7], interactive: [8], main: [4, 9], staff: [5, 10] };
+  const own = (order[tab] || order.design).map(n => sections[n - 1] || "").join("");
+  return own + siteExtraSectionsHtml(cur, tab);
 }
+
+/* ============================================================
+   Расширенные настройки (25 новых) — 4 вкладки конфигуратора
+   ============================================================ */
+
+let siteTab = "design";
+const SITE_TABS = [
+  ["design", "🎛 Дизайн и геометрия"],
+  ["interactive", "✨ Интерактив и фишки"],
+  ["main", "🏠 Главная и заявки"],
+  ["staff", "🛡 Отдел PTD и защита"],
+];
+
+const siteRange = (id, label, value, min, max, step = 1, unit = "") => `
+  <label class="field"><span>${esc(label)} <em class="hint" style="font-style:normal">· <b id="${id}Out">${esc(value)}</b>${unit}</em></span>
+    <input id="${id}" type="range" min="${min}" max="${max}" step="${step}" value="${value}"></label>`;
+
+const siteNumber = (id, label, value, min, max) => `
+  <label class="field"><span>${esc(label)}</span>
+    <input id="${id}" type="number" min="${min}" max="${max}" value="${esc(value)}"></label>`;
+
+const siteExtraSectionsHtml = (cur, tab = siteTab) => {
+  const geo = cur.geometry || {};
+  const fx = cur.interactive || {};
+  const rec = cur.recruit || {};
+  const pay = cur.payout || {};
+  const design = [
+    siteCard(11, "Готовые пресеты темы", "Theme Presets: стиль портала в один клик + свой HEX-акцент.", `
+      <div class="sc-swatches">
+        ${SITE_ACCENTS.map(p => `<button type="button" class="sc-swatch ${cur.theme.accent === p.color ? "active" : ""}"
+          data-site-accent="${p.key}" style="--sw:${p.color}"><span>${esc(p.label)}</span></button>`).join("")}
+      </div>`),
+    siteCard(12, "Второй цвет градиентов", "Secondary Color: перелив кнопок и индикаторов.", `
+      <div class="sc-color">
+        <input id="siteSecondary" type="color" value="${geo.secondary || "#8B5CF6"}" aria-label="Второй цвет">
+        <label class="field" style="flex:1"><span>Второй HEX-цвет</span>
+          <input id="siteSecondaryHex" type="text" maxlength="7" value="${geo.secondary || "#8B5CF6"}"></label>
+      </div>`),
+    siteCard(13, "Геометрия углов", "Border Radius: строгий, сбалансированный или мягкий интерфейс.",
+      siteSeg("site-radius", [{ key: "4", label: "Строгий", hint: "4px" }, { key: "12", label: "Сбалансированный", hint: "12px" }, { key: "20", label: "Мягкий", hint: "20px" }], String(geo.radius || 12))),
+    siteCard(14, "Яркость и толщина граней", "Border Intensity: контраст рамок карточек и таблиц.",
+      siteRange("siteBorderIntensity", "Контраст рамок", geo.borderIntensity || 10, 5, 30, 1, "%")),
+    siteCard(15, "Плотность интерфейса", "UI Density: компактно или просторно.",
+      siteSeg("site-density", [{ key: "compact", label: "Компактный", hint: "плотнее" }, { key: "normal", label: "Просторный", hint: "с воздухом" }], geo.density || "normal")),
+    siteCard(16, "Размер шрифта интерфейса", "Font Scale: 90% / 100% / 110%.",
+      siteSeg("site-fontscale", [{ key: "90", label: "Компактный", hint: "90%" }, { key: "100", label: "Стандартный", hint: "100%" }, { key: "110", label: "Крупный", hint: "110%" }], String(geo.fontScale || 100))),
+    siteCard(17, "Позиция верхней шапки", "Navbar Style: sticky или плавающая капсула.",
+      siteSeg("site-navbar", [{ key: "sticky", label: "Sticky", hint: "прилипает" }, { key: "floating", label: "Плавающая", hint: "с отступом" }], geo.navbar || "sticky")),
+  ];
+  const inter = [
+    siteCard(18, "Подсветка курсора на карточках", "Cursor Spotlight: мягкое пятно в акцентный цвет (60 FPS).",
+      siteSwitch("siteSpotlight", fx.cursorSpotlight, "Включить подсветку", "Только CSS-переменные и opacity")),
+    siteCard(19, "Таймер обратного отсчёта", "Event Countdown: тактический таймер на «Обзоре».",
+      siteInput("siteCountdownTitle", "Заголовок", cur.countdown?.title || "", { max: 80, placeholder: "До передачи поста Командира PTD" }) +
+      siteInput("siteCountdownUntil", "Дата и время", siteToLocalInput(cur.countdown?.until || ""), { type: "datetime-local", max: 40 })),
+    siteCard(20, "Быстрый опрос состава", "Quick Poll: голосование на «Обзоре» с живыми процентами.",
+      siteInput("sitePollQuestion", "Вопрос", cur.poll?.question || "", { max: 120, placeholder: "Когда проводим общий сбор?" }) +
+      `<div class="grid grid-3">
+        ${[0, 1, 2].map(i => siteInput(`sitePollOpt${i}`, `Вариант ${i + 1}`, cur.poll?.options?.[i] || "", { max: 48 })).join("")}
+      </div>`),
+    siteCard(21, "Эффект CRT-терминала", "Scanlines: еле заметные линии поверх фона.",
+      siteSwitch("siteScanlines", fx.scanlines, "Включить сканлайны", "Тонкая текстура, читаемость не страдает")),
+    siteCard(22, "Громкость звуков", "Sound Volume: громкость эффектов Web Audio API.",
+      siteRange("siteVolume", "Громкость", cur.sounds?.volume ?? 65, 10, 100, 5, "%")),
+    siteCard(23, "Пасхалка на логотип", "Logo Easter Egg: 5 быстрых кликов — конфетти в цветах портала.",
+      siteSwitch("siteEasterEgg", fx.easterEgg !== false, "Включить пасхалку", "Окно 1.5 секунды")),
+  ];
+  const main = [
+    siteCard(24, "Статус приёма заявок", "Recruitment: мгновенно открывает/закрывает формы на главной.",
+      siteSwitch("siteAcademyOpen", rec.academyOpen !== false, "🎓 Полицейская Академия открыта", "Бейдж и форма на главной") +
+      siteSwitch("siteContractOpen", rec.contractOpen !== false, "📄 Контрактная служба открыта", "Бейдж и форма на главной")),
+    siteCard(25, "Минимальные уровни", "Requirements: уровень игрока для подачи заявки.", `
+      <div class="grid grid-2">
+        ${siteNumber("siteMinLvlAcademy", "Мин. уровень для Академии", rec.minLvlAcademy ?? 1, 1, 99)}
+        ${siteNumber("siteMinLvlContract", "Мин. уровень для Контракта", rec.minLvlContract ?? 1, 1, 99)}
+      </div>`),
+    siteCard(26, "Анти-спам кулдаун", "Form Cooldown: повторная отправка заявки с одного браузера.",
+      siteNumber("siteCooldownMin", "Кулдаун (минут)", rec.cooldownMin ?? 15, 0, 1440)),
+    siteCard(27, "Кнопка связи на главной", "Social Link: Discord / ВК / форум — своя ссылка и подпись.", `
+      <div class="grid grid-2">
+        ${siteInput("siteSocialLabel", "Подпись кнопки", cur.social?.label || "", { max: 32, placeholder: "Discord PTD" })}
+        ${siteInput("siteSocialUrl", "Ссылка", cur.social?.url || "", { max: SITE_LIMITS.link, placeholder: "https://discord.gg/…" })}
+      </div>`),
+  ];
+  const staff = [
+    siteCard(28, "Доска почёта — MVP недели", "MVP: золотая рамка и бейдж в «Составе отдела» и на «Обзоре».",
+      siteInput("siteMvp", "Ник лучшего сотрудника", cur.staff?.mvp || "", { max: SITE_LIMITS.serverField, placeholder: "Ivan_Petrov" })),
+    siteCard(29, "Калькулятор премий", "Payout Config: базовая ставка за экзамен и множитель выплат.", `
+      <div class="grid grid-2">
+        ${siteNumber("siteBaseExam", "Базовая ставка ($)", pay.baseExam ?? 0, 0, 1000000)}
+        <label class="field"><span>Множитель выплат</span><select id="siteMultiplier">
+          ${[1, 1.5, 2].map(m => `<option value="${m}" ${Number(pay.multiplier || 1) === m ? "selected" : ""}>x${m.toFixed(1)}</option>`).join("")}
+        </select></label>
+      </div>`),
+    siteCard(30, "Проверка домена доказательств", "Strict Proof Domains: только imgur.com, yapx.ru, ibb.co.",
+      siteSwitch("siteStrictProof", pay.strictProof, "Только проверенные фотохостинги", "Отклонять остальные ссылки в отчётах")),
+    siteCard(31, "Push-уведомления", "Push Toasts: всплывающие карточки в правом нижнем углу.",
+      siteSwitch("sitePushToasts", cur.notify?.pushToasts !== false, "Показывать push-карточки", "Колокольчик работает всегда")),
+    siteCard(32, "Водяной знак безопасности", "Confidential Watermark: диагональный ник на фоне /ptd.",
+      siteSwitch("siteWatermark", cur.security?.watermark, "Включить водяной знак", "Подпись ника поверх закрытого раздела")),
+    siteCard(33, "Принудительное обновление интерфейса", "Config Version: пушит новую версию конфига всем открытым вкладкам.", `
+      <div class="fb-toolbar">
+        <button class="btn btn-sm" type="button" id="siteBumpVersion">⟳ Обновить у всех (v${esc(cur.config?.version || 1)})</button>
+        <span class="hint">Вкладки подтянут настройки без F5.</span>
+      </div>`),
+  ];
+  const map = { design, interactive: inter, main, staff };
+  return (map[tab] || design).join("");
+};
 
 /* Живое превью интерфейса: шапка, тикер, карточки и акцентная кнопка */
 function sitePreviewHtml() {
@@ -3948,7 +4219,12 @@ function viewSite() {
     </div>
   </div>
   <div class="grid sc-layout">
-    <div class="site-config">${siteSectionsHtml(cur)}</div>
+    <div>
+      <div class="tabs sc-tabs" style="justify-content:flex-start;margin-bottom:12px">
+        ${SITE_TABS.map(([key, label]) => `<button class="tab ${siteTab === key ? "active" : ""}" data-site-tab="${key}">${label}</button>`).join("")}
+      </div>
+      <div class="site-config">${siteSectionsHtml(cur)}</div>
+    </div>
     <aside class="sc-preview">
       <div class="glass card sc-preview-card">
         <div class="sc-preview-head"><b>Живое превью</b><span>Изменения применяются мгновенно</span></div>
@@ -4067,7 +4343,127 @@ function bindSite() {
     sounds.test(b.dataset.soundTest);
   });
 
-  // Сохранение конфигурации в Supabase (app_settings → site_config)
+  // Вкладки конфигуратора (Дизайн / Интерактив / Главная / Отдел PTD)
+  document.querySelectorAll("[data-site-tab]").forEach(b => b.onclick = () => {
+    siteTab = b.dataset.siteTab;
+    renderView();
+    bindSite();
+  });
+
+  /* ---- 11–35. Расширенные настройки ---- */
+  const geoDraft = () => (draft.geometry = { ...(draft.geometry || {}) });
+  const fxDraft = () => (draft.interactive = { ...(draft.interactive || {}) });
+  const recDraft = () => (draft.recruit = { ...(draft.recruit || {}) });
+  const payDraft = () => (draft.payout = { ...(draft.payout || {}) });
+
+  document.querySelectorAll("[data-site-radius]").forEach(b => b.onclick = () => {
+    geoDraft().radius = Number(b.dataset.siteRadius);
+    touch({ rerender: true });
+  });
+  document.querySelectorAll("[data-site-density]").forEach(b => b.onclick = () => {
+    geoDraft().density = b.dataset.siteDensity;
+    touch({ rerender: true });
+  });
+  document.querySelectorAll("[data-site-fontscale]").forEach(b => b.onclick = () => {
+    geoDraft().fontScale = Number(b.dataset.siteFontscale);
+    touch({ rerender: true });
+  });
+  document.querySelectorAll("[data-site-navbar]").forEach(b => b.onclick = () => {
+    geoDraft().navbar = b.dataset.siteNavbar;
+    touch({ rerender: true });
+  });
+
+  const secColor = document.getElementById("siteSecondary");
+  const secHex = document.getElementById("siteSecondaryHex");
+  const setSecondary = hex => { geoDraft().secondary = hex; touch(); };
+  if (secColor) secColor.oninput = e => {
+    const hex = hexOf(e.target.value, "#8B5CF6");
+    if (secHex) secHex.value = hex;
+    setSecondary(hex);
+  };
+  if (secHex) secHex.oninput = e => {
+    const raw = String(e.target.value || "").trim().toUpperCase();
+    if (!/^#[0-9A-F]{6}$/.test(raw)) return;
+    if (secColor) secColor.value = raw;
+    setSecondary(raw);
+  };
+
+  const borderInput = document.getElementById("siteBorderIntensity");
+  if (borderInput) borderInput.oninput = e => {
+    const val = Math.min(30, Math.max(5, Number(e.target.value) || 10));
+    geoDraft().borderIntensity = val;
+    const out = document.getElementById("siteBorderIntensityOut");
+    if (out) out.textContent = String(val);
+    touch();
+  };
+  const volumeInput = document.getElementById("siteVolume");
+  if (volumeInput) volumeInput.oninput = e => {
+    const val = Math.min(100, Math.max(10, Number(e.target.value) || 65));
+    draft.sounds = { ...(draft.sounds || {}), volume: val };
+    const out = document.getElementById("siteVolumeOut");
+    if (out) out.textContent = String(val);
+    markSiteDirty();
+    sounds.unlock();
+    sounds.test("click");            // мгновенно слышно новую громкость
+    previewSiteConfig(draft);
+  };
+
+  const bindSwitch = (id, apply) => {
+    const el = document.getElementById(id);
+    if (el) el.onchange = () => { apply(el.checked); touch({ rerender: true }); };
+  };
+  bindSwitch("siteSpotlight", v => { fxDraft().cursorSpotlight = v; });
+  bindSwitch("siteScanlines", v => { fxDraft().scanlines = v; });
+  bindSwitch("siteEasterEgg", v => { fxDraft().easterEgg = v; });
+  bindSwitch("siteAcademyOpen", v => { recDraft().academyOpen = v; });
+  bindSwitch("siteContractOpen", v => { recDraft().contractOpen = v; });
+  bindSwitch("siteStrictProof", v => { payDraft().strictProof = v; });
+  bindSwitch("sitePushToasts", v => { draft.notify = { ...(draft.notify || {}), pushToasts: v }; });
+  bindSwitch("siteWatermark", v => { draft.security = { ...(draft.security || {}), watermark: v }; });
+
+  const bindText = (id, apply) => {
+    const el = document.getElementById(id);
+    if (el) el.oninput = () => { apply(el.value); markSiteDirty(); previewSiteConfig(draft); };
+  };
+  bindText("siteCountdownTitle", v => { draft.countdown = { ...(draft.countdown || {}), title: v }; });
+  bindText("siteCountdownUntil", v => { draft.countdown = { ...(draft.countdown || {}), until: siteFromLocalInput(v) }; });
+  bindText("sitePollQuestion", v => { draft.poll = { ...(draft.poll || {}), question: v }; });
+  [0, 1, 2].forEach(i => bindText(`sitePollOpt${i}`, v => {
+    const opts = [...((draft.poll && draft.poll.options) || ["", "", ""])];
+    opts[i] = v;
+    draft.poll = { ...(draft.poll || {}), options: opts };
+  }));
+  bindText("siteSocialLabel", v => { draft.social = { ...(draft.social || {}), label: v }; });
+  bindText("siteSocialUrl", v => { draft.social = { ...(draft.social || {}), url: v }; });
+  bindText("siteMvp", v => { draft.staff = { ...(draft.staff || {}), mvp: v }; });
+
+  const bindNum = (id, apply) => {
+    const el = document.getElementById(id);
+    if (el) el.oninput = () => { apply(Number(el.value) || 0); markSiteDirty(); };
+  };
+  bindNum("siteMinLvlAcademy", v => { recDraft().minLvlAcademy = v; });
+  bindNum("siteMinLvlContract", v => { recDraft().minLvlContract = v; });
+  bindNum("siteCooldownMin", v => { recDraft().cooldownMin = v; });
+  bindNum("siteBaseExam", v => { payDraft().baseExam = v; });
+  const multi = document.getElementById("siteMultiplier");
+  if (multi) multi.onchange = () => { payDraft().multiplier = Number(multi.value) || 1; markSiteDirty(); };
+
+  const bump = document.getElementById("siteBumpVersion");
+  if (bump) bump.onclick = async () => {
+    bump.disabled = true;
+    try {
+      const next = { ...(draft.config || {}), version: (Number(draft.config?.version) || 1) + 1 };
+      const res = await dbCall({ op: "siteConfigSave", config: { ...draft, config: next } }, { timeout: 12000, retries: 0 });
+      siteDraft = null;
+      siteDirty = false;
+      applySiteConfig(normSiteConfig(res?.config || { ...draft, config: next }));
+      toast(`Конфиг обновлён у всех · v${next.version}`, "ok");
+      renderView();
+    } catch (ex) { toast(authErrorRu(ex), "bad"); }
+    bump.disabled = false;
+  };
+
+
   const save = document.getElementById("siteSave");
   if (save) save.onclick = async () => {
     const original = save.innerHTML;
@@ -4271,7 +4667,9 @@ document.addEventListener("click", e => {
   const rep = target.closest("[data-del-r]");
   if (rep) { e.stopPropagation(); deleteRecord("reports", rep.dataset.delR); return; }
   const app = target.closest("[data-del-a]");
-  if (app) { e.stopPropagation(); deleteRecord("applications", app.dataset.delA, app.dataset.delKind || ""); }
+  if (app) { e.stopPropagation(); deleteRecord("applications", app.dataset.delA, app.dataset.delKind || ""); return; }
+  const vote = target.closest("[data-poll-vote]");
+  if (vote) { e.stopPropagation(); pollVote(Number(vote.dataset.pollVote)); }
 }, true);
 // Мобильная навигация: бургер и закрытие по клику на затемнение
 document.getElementById("btnBurger").onclick = toggleMobileNav;

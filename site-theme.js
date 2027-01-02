@@ -24,7 +24,7 @@ export const SITE_DEFAULTS = {
   lockdown: false,
   motion: "default",
   brand: { logo: "LSPD Center", subtitle: "Evolve RP · Saint-Louis", terminal: "LSPD OS" },
-  sounds: { enabled: false, click: true, notify: true, login: true },
+  sounds: { enabled: false, click: true, notify: true, login: true, volume: 65 },
   serverInfo: { enabled: false, ip: "", sheriff: "", curator: "", commander: "", forum: "", discord: "" },
   maintenance: { enabled: false, reason: "", until: "", allowCurator: true },
 };
@@ -109,6 +109,19 @@ const isoOf = (value) => {
 const accentKeyOf = (color) =>
   SITE_ACCENTS.find((preset) => preset.color.toUpperCase() === color.toUpperCase())?.key || "custom";
 
+const numOf = (value, fallback, min, max) => {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.min(max, Math.max(min, Math.round(num)));
+};
+const densityOf = (value, fallback) => (["compact", "normal"].includes(String(value ?? "")) ? String(value) : fallback);
+const scaleOf = (value, fallback) => ([90, 100, 110].includes(Number(value)) ? Number(value) : fallback);
+const navbarOf = (value, fallback) => (["sticky", "floating"].includes(String(value ?? "")) ? String(value) : fallback);
+const multiOf = (value, fallback) => ([1, 1.5, 2].includes(Number(value)) ? Number(value) : fallback);
+const optionsOf = (value, max, len) =>
+  (Array.isArray(value) ? value : []).slice(0, max)
+    .map((item) => String(item ?? "").replace(/\s+/g, " ").trim().slice(0, len));
+
 /** Нормализация конфигурации на клиенте (зеркало lib/siteConfig.ts). */
 export function normSiteConfig(raw) {
   const src = recordOf(raw);
@@ -119,6 +132,17 @@ export function normSiteConfig(raw) {
   const sounds = recordOf(src.sounds);
   const serverInfo = recordOf(src.serverInfo);
   const maintenance = recordOf(src.maintenance);
+  const geometry = recordOf(src.geometry);
+  const interactive = recordOf(src.interactive);
+  const countdown = recordOf(src.countdown);
+  const poll = recordOf(src.poll);
+  const recruit = recordOf(src.recruit);
+  const social = recordOf(src.social);
+  const staff = recordOf(src.staff);
+  const payout = recordOf(src.payout);
+  const notify = recordOf(src.notify);
+  const security = recordOf(src.security);
+  const config = recordOf(src.config);
 
   const presetByKey = SITE_ACCENTS.find((preset) => preset.key === String(theme.preset || ""));
   const hadAccent = HEX_RE.test(String(theme.accent ?? "").trim().toUpperCase());
@@ -146,6 +170,7 @@ export function normSiteConfig(raw) {
       click: boolOf(sounds.click, SITE_DEFAULTS.sounds.click),
       notify: boolOf(sounds.notify, SITE_DEFAULTS.sounds.notify),
       login: boolOf(sounds.login, SITE_DEFAULTS.sounds.login),
+      volume: numOf(sounds.volume, 65, 10, 100),
     },
     serverInfo: {
       enabled: boolOf(serverInfo.enabled, SITE_DEFAULTS.serverInfo.enabled),
@@ -162,6 +187,39 @@ export function normSiteConfig(raw) {
       until: isoOf(maintenance.until),
       allowCurator: boolOf(maintenance.allowCurator, SITE_DEFAULTS.maintenance.allowCurator),
     },
+    /* ---- 11–35. Расширенные настройки (Dev Settings) ---- */
+    geometry: {
+      secondary: hexOf(geometry.secondary, "#8B5CF6"),
+      radius: numOf(geometry.radius, 12, 4, 20),
+      borderIntensity: numOf(geometry.borderIntensity, 10, 5, 30),
+      density: densityOf(geometry.density, "normal"),
+      fontScale: scaleOf(geometry.fontScale, 100),
+      navbar: navbarOf(geometry.navbar, "sticky"),
+    },
+    interactive: {
+      cursorSpotlight: boolOf(interactive.cursorSpotlight, false),
+      scanlines: boolOf(interactive.scanlines, false),
+      easterEgg: boolOf(interactive.easterEgg, true),
+    },
+    countdown: { title: textOf(countdown.title, "", 80), until: isoOf(countdown.until) },
+    poll: { question: textOf(poll.question, "", 120), options: optionsOf(poll.options, 3, 48) },
+    recruit: {
+      academyOpen: boolOf(recruit.academyOpen, true),
+      contractOpen: boolOf(recruit.contractOpen, true),
+      minLvlAcademy: numOf(recruit.minLvlAcademy, 1, 1, 99),
+      minLvlContract: numOf(recruit.minLvlContract, 1, 1, 99),
+      cooldownMin: numOf(recruit.cooldownMin, 15, 0, 1440),
+    },
+    social: { url: linkOf(social.url), label: textOf(social.label, "", 32) },
+    staff: { mvp: textOf(staff.mvp, "", SITE_LIMITS.serverField) },
+    payout: {
+      baseExam: numOf(payout.baseExam, 0, 0, 1000000),
+      multiplier: multiOf(payout.multiplier, 1),
+      strictProof: boolOf(payout.strictProof, false),
+    },
+    notify: { pushToasts: boolOf(notify.pushToasts, true) },
+    security: { watermark: boolOf(security.watermark, false) },
+    config: { version: numOf(config.version, 1, 0, 1000000) },
   };
 }
 
@@ -229,6 +287,24 @@ export function applyTheme(config, root) {
   host.style.setProperty("--accent-ink", palette.ink);
   const rgb = hexToRgb(palette.accent);
   host.style.setProperty("--accent-rgb", `${rgb.r},${rgb.g},${rgb.b}`);
+  /* Геометрия, грани, плотность, шрифт и шапка — только CSS-переменные */
+  const geo = cfg.geometry || {};
+  const sec = accentPalette(geo.secondary || palette.accent);
+  host.style.setProperty("--secondary-color", sec.accent);
+  host.style.setProperty("--secondary-soft", sec.soft);
+  host.style.setProperty("--radius", `${Math.min(20, Math.max(4, Number(geo.radius) || 12))}px`);
+  host.style.setProperty("--r", `${Math.min(20, Math.max(4, Number(geo.radius) || 12))}px`);
+  host.style.setProperty("--border-strength", `${Math.min(30, Math.max(5, Number(geo.borderIntensity) || 10))}%`);
+  host.style.setProperty("--border-a", String(Math.min(0.3, Math.max(0.05, (Number(geo.borderIntensity) || 10) / 100))));
+  host.style.setProperty("--font-scale", String((Number(geo.fontScale) || 100) / 100));
+  if (host.dataset) {
+    host.dataset.density = geo.density === "compact" ? "compact" : "normal";
+    host.dataset.navbar = geo.navbar === "floating" ? "floating" : "sticky";
+    host.dataset.fx = [
+      cfg.interactive?.cursorSpotlight ? "spotlight" : "",
+      cfg.interactive?.scanlines ? "scanlines" : "",
+    ].filter(Boolean).join(" ");
+  }
   if (host.dataset) {
     host.dataset.bg = cfg.background?.style || "graphite";
     host.dataset.motion = cfg.motion || "default";
@@ -360,6 +436,8 @@ export function createUiSounds(getConfig) {
   const tone = (freq, duration, { type = "sine", gain = 0.04, delay = 0, slide = 0 } = {}) => {
     const ctx = ensure();
     if (!ctx) return;
+    const vol = Math.min(1, Math.max(0.1, Number(config().sounds?.volume ?? 65) / 100));
+    gain *= vol;
     try {
       const start = ctx.currentTime + delay;
       const osc = ctx.createOscillator();
