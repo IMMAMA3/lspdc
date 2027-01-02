@@ -63,6 +63,9 @@ export interface ReportRow {
   reviewer_nickname: string | null;
   review_comment: string | null;
   payout: number | null;
+  paid_out?: boolean | null;
+  paid_at?: string | null;
+  paid_by?: string | null;
   created_at: string;
   reviewed_at: string | null;
 }

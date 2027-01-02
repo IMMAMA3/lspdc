@@ -31,6 +31,7 @@ import { normalizePrefixes, PREFIX_SETTING_KEY } from "./prefixDesign";
 import { normalizeSiteConfig, SITE_CONFIG_KEY } from "./siteConfig";
 import {
   deleteApplication,
+  deleteFeedback,
   deleteReport,
   deleteUser,
   findApplicationByNick,
@@ -41,26 +42,32 @@ import {
   getSetting,
   getUserById,
   insertApplication,
+  insertFeedback,
   insertHistory,
   insertNotification,
   insertReport,
+  insertSecurityLog,
   insertUser,
   markNotificationsRead,
+  markReportsPaid,
   mergeSetting,
   putSetting,
   rateLimitLeft,
   selectApplications,
   selectApplicationsByNick,
   selectBalances,
+  selectFeedback,
   selectHistory,
   selectNotifications,
   selectReports,
   selectRolePermissions,
+  selectSecurityLogs,
   selectUsers,
   setBalance,
   countUnreadNotifications,
   touchRateLimit,
   updateApplication,
+  updateFeedback,
   updateReport,
   updateUser,
   upsertRolePermissions,
@@ -233,7 +240,11 @@ export const opLogin: OpFn = async (_se, body) => {
 
   // Войти можно по логину или игровому никнейму
   const user = await findUserByLogin(login);
-  if (!user) return fail("WRONG_CREDS", WRONG_CREDS);
+  const ua = String(body?.ua || "").slice(0, 300);
+  if (!user) {
+    await insertSecurityLog({ nickname: "", login: String(login).slice(0, 64), status: "fail", userAgent: ua }).catch(() => {});
+    return fail("WRONG_CREDS", WRONG_CREDS);
+  }
 
   // Мобильные клавиатуры добавляют пробел — проверяем и «как есть», и trim
   let valid = false;
@@ -243,7 +254,18 @@ export const opLogin: OpFn = async (_se, body) => {
       break;
     }
   }
-  if (!valid) return fail("WRONG_CREDS", WRONG_CREDS);
+  if (!valid) {
+    await insertSecurityLog({
+      nickname: String(user.nickname || ""), login: String(user.login || login),
+      status: "fail", userAgent: ua,
+    }).catch(() => {});
+    return fail("WRONG_CREDS", WRONG_CREDS);
+  }
+
+  await insertSecurityLog({
+    nickname: String(user.nickname || ""), login: String(user.login || login),
+    status: "ok", userAgent: ua,
+  }).catch(() => {});
 
   const matrix = await loadMatrix();
   return ok(withSession(user, matrix));
@@ -1234,6 +1256,149 @@ export const opNotificationsRead: OpFn = async (se) => {
   return ok({ unread: 0 });
 };
 
+/* ------------------------------------------------------------
+   Ведомость выплат: отметка «Выплачено в игре» (Commander и выше)
+   ------------------------------------------------------------ */
+
+export const opPayoutMark: OpFn = async (se, body) => {
+  const blocked = needProfile(se);
+  if (blocked) return blocked;
+  const p = se.profile as UserRow;
+  const myLevel = levelOf(p);
+  if (!isDev(p) && myLevel < (POSITIONS.commander?.level ?? 5)) {
+    return deny("Подтверждать выплаты может Commander of PTD и выше.");
+  }
+
+  const userId = String(body?.userId || "").trim();
+  if (!userId) return fail("invalid-argument", "Не указан сотрудник.");
+
+  const target = await getUserById(userId);
+  const targetNick = rawNick(target?.nickname || "");
+  const reports = await selectReports({ authorId: userId, limit: 2000 });
+  const pending = reports.filter((r) => r.status === "approved" && Number(r.payout) > 0 && r.paid_out !== true);
+  if (!pending.length) return ok({ sum: 0, count: 0 });
+
+  const sum = pending.reduce((acc, r) => acc + (Number(r.payout) || 0), 0);
+  const actor = rawNick(se.profile?.nickname);
+  await markReportsPaid(pending.map((r) => r.id), actor);
+  await audit(`подтвердил выплату ${sum}$ сотруднику ${targetNick}`, se);
+  await notify(
+    userId,
+    `${targetNick}, выплата ${sum}$ подтверждена. Подтвердил: ${actor}`,
+    "payout",
+  );
+  return ok({ sum, count: pending.length });
+};
+
+/* ------------------------------------------------------------
+   Безопасность и входы (Developer / Curator of PTD)
+   ------------------------------------------------------------ */
+
+export const opSecurityLogs: OpFn = async (se, body) => {
+  const blocked = needProfile(se);
+  if (blocked) return blocked;
+  const p = se.profile as UserRow;
+  if (!(isDev(p) || positionOf(p) === "curator")) {
+    return deny("Журнал входов доступен Developer и Curator of PTD.");
+  }
+  const limit = Math.min(500, Math.max(1, Math.floor(Number(body?.limit) || 300)));
+  const rows = await selectSecurityLogs(limit);
+  return ok(rows.map((row) => ({
+    id: row.id,
+    nickname: row.nickname || "",
+    login: row.login || "",
+    status: row.status === "fail" ? "fail" : "ok",
+    userAgent: row.user_agent || "",
+    at: Date.parse(String(row.created_at || "")) || 0,
+  })));
+};
+
+/* ------------------------------------------------------------
+   Книга благодарностей и жалоб (публичная, с анти-спамом)
+   ------------------------------------------------------------ */
+
+export const FEEDBACK_RATE_MS = 30 * 60 * 1000;   // 1 отправка / 30 минут
+const FEEDBACK_ROLES_LEVEL = 5;                    // Commander и выше
+
+const canSeeFeedback = (p: UserRow): boolean => isDev(p) || levelOf(p) >= FEEDBACK_ROLES_LEVEL;
+
+export const opFeedbackCaptcha: OpFn = async () => ok(await captchaQuestion());
+
+export const opFeedbackSend: OpFn = async (_se, body, ctx) => {
+  const data = body?.data && typeof body.data === "object" ? body.data : (body || {});
+  if (String(data?.hp || "").trim()) return ok({ silent: true });        // honeypot: тихий отказ
+
+  const kind = data?.kind === "complaint" ? "complaint" : "thanks";
+  const targetNick = normNick(data?.targetNick);
+  const authorNick = normNick(data?.authorNick);
+  const message = String(data?.message || "").trim().replace(/\s+/g, " ");
+  const proof = String(data?.proof || "").trim().slice(0, 240);
+
+  if (!isNick(targetNick) || !isNick(authorNick)) {
+    return fail("invalid-argument", "Укажите ник сотрудника PTD и свой игровой ник (Имя_Фамилия).");
+  }
+  if (message.length < 20) return fail("invalid-argument", "Сообщение слишком короткое — минимум 20 символов.");
+  if (/^(.)\1{9,}$/.test(message) || new Set(message.toLowerCase().replace(/\s/g, "")).size <= 2) {
+    return fail("invalid-argument", "Похоже на флуд: напишите осмысленный текст.");
+  }
+  if (kind === "complaint" && !/^https?:\/\/\S+$/i.test(proof)) {
+    return fail("invalid-argument", "Для жалобы обязательна ссылка на доказательства.");
+  }
+
+  const captcha = await checkCaptcha(data?.captcha);
+  if (captcha.code) return fail(captcha.code, captcha.error);
+
+  const ipKey = `feedback:${sha256Hex(String(ctx?.ip || "unknown")).slice(0, 24)}`;
+  const left = await rateLimitLeft(ipKey, FEEDBACK_RATE_MS);
+  if (left > 0) {
+    return fail("rate-limited", `Повторно отправить можно через ${Math.ceil(left / 60000)} мин.`);
+  }
+
+  await insertFeedback({ kind, targetNick, authorNick, message, proofUrl: proof, ipHash: ipKey });
+  await touchRateLimit(ipKey);
+  return ok({ sent: true });
+};
+
+export const opFeedbackList: OpFn = async (se, body) => {
+  const blocked = needProfile(se);
+  if (blocked) return blocked;
+  if (!canSeeFeedback(se.profile as UserRow)) return deny("Обращения доступны Commander of PTD и выше.");
+  const limit = Math.min(500, Math.max(1, Math.floor(Number(body?.limit) || 300)));
+  const rows = await selectFeedback(limit);
+  return ok(rows.map((row) => ({
+    id: row.id,
+    kind: row.kind === "complaint" ? "complaint" : "thanks",
+    targetNick: row.target_nick || "",
+    authorNick: row.author_nick || "",
+    message: row.message || "",
+    proof: row.proof_url || "",
+    status: row.status === "reviewed" ? "reviewed" : "new",
+    at: Date.parse(String(row.created_at || "")) || 0,
+  })));
+};
+
+export const opFeedbackMark: OpFn = async (se, body) => {
+  const blocked = needProfile(se);
+  if (blocked) return blocked;
+  if (!canSeeFeedback(se.profile as UserRow)) return deny("Недостаточно прав.");
+  const id = String(body?.id || "").trim();
+  if (!id) return fail("invalid-argument", "Не указано обращение.");
+  const status = body?.status === "new" ? "new" : "reviewed";
+  await updateFeedback(id, { status });
+  return ok({ id, status });
+};
+
+export const opFeedbackDelete: OpFn = async (se, body) => {
+  const blocked = needProfile(se);
+  if (blocked) return blocked;
+  if (!canSeeFeedback(se.profile as UserRow)) return deny("Недостаточно прав.");
+  const id = String(body?.id || "").trim();
+  if (!id) return fail("invalid-argument", "Не указано обращение.");
+  await deleteFeedback(id);
+  await audit(`удалил обращение #${id.slice(0, 5).toUpperCase()}`, se);
+  return ok(true);
+};
+
 /* ============================================================
    Реестр операций и публичный список
    ============================================================ */
@@ -1264,6 +1429,15 @@ export const OPS: Record<string, OpFn> = {
   // уведомления (колокольчик в шапке)
   notifications: opNotificationsList,
   notificationsRead: opNotificationsRead,
+  // ведомость выплат и аудит безопасности
+  payoutMark: opPayoutMark,
+  securityLogs: opSecurityLogs,
+  // книга благодарностей и жалоб
+  feedbackCaptcha: opFeedbackCaptcha,
+  feedbackSend: opFeedbackSend,
+  feedbackList: opFeedbackList,
+  feedbackMark: opFeedbackMark,
+  feedbackDelete: opFeedbackDelete,
   // матрица прав
   rbacGet: opRbacGet,
   rbacSave: opRbacSave,
@@ -1297,4 +1471,6 @@ export const PUBLIC_OPS = new Set<string>([
   "academyStatus",
   "academyFormGet",
   "siteConfigGet",
+  "feedbackCaptcha",
+  "feedbackSend",
 ]);

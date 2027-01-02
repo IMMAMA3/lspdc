@@ -112,6 +112,7 @@ export function reportView(row: ReportRow): any {
     reviewedBy: row.reviewer_nickname || null,
     comment: row.review_comment || "",
     paid: Number(row.payout) || 0,
+    paidOut: row.paid_out === true,
   };
 }
 

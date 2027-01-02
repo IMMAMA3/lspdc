@@ -206,6 +206,48 @@ export async function updateReport(id: string, patch: Partial<ReportRow>): Promi
   return (data as ReportRow) || null;
 }
 
+/** Ведомость: отметка «Выплачено в игре» для пачки отчётов. */
+export async function markReportsPaid(ids: string[], by: string): Promise<void> {
+  const list = (ids || []).map((id) => String(id || "").trim()).filter(Boolean);
+  if (!list.length) return;
+  const { error } = await sb()
+    .from("reports")
+    .update({ paid_out: true, paid_at: new Date().toISOString(), paid_by: String(by || "") })
+    .in("id", list);
+  if (error) throw dbError(error, "reports");
+}
+
+/* ======================= security_logs (аудит входов) ======================= */
+
+export interface NewSecurityLog {
+  nickname: string;
+  login: string;
+  status: string;
+  userAgent: string;
+  ipHash?: string;
+}
+
+export async function insertSecurityLog(row: NewSecurityLog): Promise<void> {
+  const { error } = await sb().from("security_logs").insert({
+    nickname: String(row.nickname || "").slice(0, 64),
+    login: String(row.login || "").slice(0, 64),
+    status: row.status === "fail" ? "fail" : "ok",
+    user_agent: String(row.userAgent || "").slice(0, 300),
+    ip_hash: row.ipHash || null,
+  });
+  if (error) throw dbError(error, "security_logs");
+}
+
+export async function selectSecurityLogs(limit = 300): Promise<any[]> {
+  const { data, error } = await sb()
+    .from("security_logs")
+    .select("*")
+    .order("created_at", { ascending: false })
+    .limit(Math.min(500, Math.max(1, limit)));
+  if (error) throw dbError(error, "security_logs");
+  return (data || []) as any[];
+}
+
 export async function deleteReport(id: string): Promise<void> {
   const key = String(id || "").trim();
   if (!key) throw new DbError("Некорректный идентификатор отчёта.", "invalid-argument");
@@ -428,6 +470,54 @@ export async function markNotificationsRead(userId: string): Promise<void> {
     .eq("user_id", key)
     .eq("is_read", false);
   if (error) throw dbError(error, "notifications");
+}
+
+/* ============================ feedback (книга обращений) ============================ */
+
+export interface NewFeedback {
+  kind: string;
+  targetNick: string;
+  authorNick: string;
+  message: string;
+  proofUrl?: string;
+  ipHash?: string;
+}
+
+export async function insertFeedback(row: NewFeedback): Promise<void> {
+  const { error } = await sb().from("feedback").insert({
+    kind: row.kind === "complaint" ? "complaint" : "thanks",
+    target_nick: String(row.targetNick || "").slice(0, 64),
+    author_nick: String(row.authorNick || "").slice(0, 64),
+    message: String(row.message || "").slice(0, 1000),
+    proof_url: row.proofUrl || null,
+    status: "new",
+    ip_hash: row.ipHash || null,
+  });
+  if (error) throw dbError(error, "feedback");
+}
+
+export async function selectFeedback(limit = 300): Promise<any[]> {
+  const { data, error } = await sb()
+    .from("feedback")
+    .select("*")
+    .order("created_at", { ascending: false })
+    .limit(Math.min(500, Math.max(1, limit)));
+  if (error) throw dbError(error, "feedback");
+  return (data || []) as any[];
+}
+
+export async function updateFeedback(id: string, patch: Record<string, any>): Promise<void> {
+  const key = String(id || "").trim();
+  if (!key) throw new DbError("Некорректное обращение.", "invalid-argument");
+  const { error } = await sb().from("feedback").update(patch).eq("id", key);
+  if (error) throw dbError(error, "feedback");
+}
+
+export async function deleteFeedback(id: string): Promise<void> {
+  const key = String(id || "").trim();
+  if (!key) throw new DbError("Некорректное обращение.", "invalid-argument");
+  const { error } = await sb().from("feedback").delete().eq("id", key);
+  if (error) throw dbError(error, "feedback");
 }
 
 /* =========================== app_settings =========================== */
