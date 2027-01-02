@@ -168,6 +168,11 @@ const S = {
   siteConfig: normSiteConfig(bootSiteConfig || SITE_DEFAULTS), // конфигуратор сайта (SSR/кэш → site_config)
   siteLoaded: false, // конфигурация получена с сервера
   soundSeen: null,   // счётчики «новых» заявок/отчётов для звука уведомления
+  security: [],      // журнал входов (Developer / Curator)
+  securityLoaded: false,
+  feedback: [],      // книга обращений (Commander+)
+  feedbackLoaded: false,
+  trainer: null,     // состояние тренажёра экзамена
 };
 
 const uid = () => (crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).slice(2) + Date.now().toString(36));
@@ -281,6 +286,58 @@ const TRASH_SVG = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" s
   + '<line x1="10" x2="10" y1="11" y2="17"/><line x1="14" x2="14" y1="11" y2="17"/></svg>';
 const btnTrashHtml = (attrs, title) =>
   `<button class="btn btn-sm btn-ghost btn-icon btn-trash" ${attrs} title="${esc(title)}" aria-label="${esc(title)}">${TRASH_SVG}</button>`;
+
+/* Ведомость выплат: Commander of PTD (ур. 5) и выше */
+const canMarkPayout = () => !!S.profile && (isDev() || posLevel() >= 5);
+
+/* Радар неактива: последняя активность = отчёт или дата создания аккаунта */
+const ACTIVE_DAYS = 5;
+function lastActivityOf(u) {
+  const id = u?.id;
+  const nick = String(u?.nickname || "").toLowerCase();
+  let last = Number(u?.createdAt) || 0;
+  for (const r of S.reports || []) {
+    const sameAuthor = (id && r.instructorId === id) || (nick && String(r.instructorName || "").toLowerCase() === nick);
+    if (sameAuthor && (r.submittedAt || 0) > last) last = r.submittedAt || 0;
+  }
+  return last;
+}
+function activityBadge(u) {
+  const last = lastActivityOf(u);
+  if (!last) return `<span class="chip act ok">Активен</span>`;
+  const days = Math.floor((Date.now() - last) / 86400000);
+  return days > ACTIVE_DAYS
+    ? `<span class="chip act idle">Неактив ${days} дн.</span>`
+    : `<span class="chip act ok">Активен</span>`;
+}
+
+/* Сводка «К выплате» по инструкторам (одобрено, но не выдано в игре) */
+function payoutSummaryHtml() {
+  const map = new Map();
+  for (const r of S.reports || []) {
+    if (r.status !== "approved" || r.paidOut || Number(r.paid) <= 0) continue;
+    const key = r.instructorId || r.instructorName || "—";
+    const cur = map.get(key) || { key, nick: r.instructorName || "", sum: 0, count: 0 };
+    cur.sum += Number(r.paid) || 0;
+    cur.count += 1;
+    map.set(key, cur);
+  }
+  const list = [...map.values()].sort((a, b) => b.sum - a.sum);
+  if (!list.length) return "";
+  return `<div class="glass card payout-board">
+    <b>Ведомость выплат · к выдаче</b>
+    <div class="pb-list">
+      ${list.map(it => `<div class="pb-row">
+        <span class="pb-nick">${esc(it.nick || "—")}</span>
+        <span class="pb-sum">${fmtMoney(it.sum)}</span>
+        <span class="pb-count">${it.count} отч.</span>
+        ${canMarkPayout() && /^[0-9a-f-]{36}$/i.test(String(it.key))
+          ? `<button class="btn btn-sm btn-ok" data-pay-mark="${esc(it.key)}">Выплачено в игре</button>`
+          : ""}
+      </div>`).join("")}
+    </div>
+  </div>`;
+}
 
 /* Удаление записи из Supabase + мгновенное удаление со экрана */
 async function deleteRecord(which, id, appKind = "") {
@@ -1138,7 +1195,7 @@ function initAuth() {
 
       /* 2. Сервер проверяет пароль (scrypt), выдаёт бессрочный токен сессии
             и возвращает профиль с актуальной матрицей прав */
-      const profile = await dbCall({ op: "login", login, pass }, { timeout: 10000, retries: 0 });
+      const profile = await dbCall({ op: "login", login, pass, ua: String(navigator.userAgent || "").slice(0, 300) }, { timeout: 10000, retries: 0 });
       if (!profile?.id) throw Object.assign(new Error("Неверный логин или пароль."), { code: "WRONG_CREDS" });
 
       /* 3. Сначала ГАРАНТИРОВАННО сохраняем сессию (sync localStorage) ... */
@@ -1317,7 +1374,7 @@ const editingGuard = () => {
   return false;
 };
 // Экраны с формами: полный рендер запрещён всегда (только точечные обновления списков)
-const isFormView = () => ["fill", "users", "builder", "payroll", "academy_form", "rbac", "prefixes", "roster", "site"].includes(S.view);
+const isFormView = () => ["fill", "users", "security", "trainer", "feedback", "builder", "payroll", "academy_form", "rbac", "prefixes", "roster", "site"].includes(S.view);
 // Перерисовать вью, только если это не собьёт ввод пользователя
 const safeRenderView = () => {
   if (!S.inApp || isFormView() || editingGuard()) return;
@@ -1483,7 +1540,7 @@ const PTD_BASE = (() => {
   const i = p.indexOf("/ptd");
   return i >= 0 ? p.slice(0, i) + "/ptd" : "/ptd";
 })();
-const VIEWS_URL = ["dash", "reports", "fill", "payroll", "staff", "roster", "logs", "cadets", "builder", "users", "academy", "academy_form", "rbac", "prefixes", "site"];
+const VIEWS_URL = ["dash", "reports", "fill", "payroll", "staff", "roster", "logs", "cadets", "builder", "users", "security", "trainer", "feedback", "academy", "academy_form", "rbac", "prefixes", "site"];
 
 function viewFromUrl() {
   const p = String(location.pathname || "");
@@ -1589,6 +1646,10 @@ function navGroups() {
       items: [
         isDev() || legacyCan("create_instructors") || can("can_manage_staff")
           ? { id: "users", label: "Состав и доступы", icon: "users" } : null,
+        (isDev() || positionOf(S.profile) === "curator")
+          ? { id: "security", label: "Безопасность и входы", icon: "rbac" } : null,
+        { id: "trainer", label: "Тренажёр экзамена", icon: "cap" },
+        (isDev() || posLevel() >= 5) ? { id: "feedback", label: "Обращения", icon: "eye" } : null,
         isDev() ? { id: "rbac", label: "Права должностей", icon: "rbac" } : null,
         isDev() ? { id: "prefixes", label: "Дизайн префиксов", icon: "palette" } : null,
         isDev() ? { id: "site", label: "Конфигуратор сайта", icon: "settings" } : null,
@@ -1738,7 +1799,7 @@ function renderView() {
     // Тех. работы: обычные роли не видят содержимое кабинета вообще
     if (maintenanceBlocked()) { v.innerHTML = viewMaintenance(); return; }
     if (S.view === "dash")     { v.innerHTML = viewDash(); bindDash(); }
-    if (S.view === "reports")  { v.innerHTML = viewReports(); bindReports(); }
+    if (S.view === "reports")  { v.innerHTML = viewReports() + payoutSummaryHtml(); bindReports(); }
     if (S.view === "fill")     { v.innerHTML = viewFill(); bindFill(); }
     if (S.view === "payroll")  { v.innerHTML = viewPayroll(); bindPayroll(); }
     if (S.view === "cadets")   v.innerHTML = viewCadets();
@@ -1751,6 +1812,9 @@ function renderView() {
     if (S.view === "academy_form") { v.innerHTML = viewAcademyForm(); bindAcademyForm(); }
     if (S.view === "rbac")     { v.innerHTML = viewRbac(); bindRbac(); }
     if (S.view === "prefixes") { v.innerHTML = viewPrefixes(); bindPrefixes(); }
+    if (S.view === "security") { v.innerHTML = viewSecurity(); bindSecurity(); }
+    if (S.view === "trainer")  { v.innerHTML = viewTrainer(); bindTrainer(); }
+    if (S.view === "feedback") { v.innerHTML = viewFeedback(); bindFeedback(); }
     if (S.view === "site")     { v.innerHTML = viewSite(); bindSite(); }
   } catch (ex) {
     /* Ошибка рендера одного раздела не должна выглядеть как «кнопка не работает» */
@@ -1993,6 +2057,179 @@ function dashExtrasHtml() {
   return parts.join("");
 }
 
+/* ============================================================
+   Тренажёр экзамена (12 вопросов, строго без 10-66)
+   ============================================================ */
+const EXAM_QUESTIONS = [
+  { q: "Что означает код 10-55?", a: ["Трафик-стоп (остановка ТС)", "ДТП с пострадавшими", "Погоня за подозреваемым"], k: 0, e: "10-55 — трафик-стоп по инициативе сотрудника." },
+  { q: "С чего начинается корректный трафик-стоп?", a: ["С требования выйти из машины", "С представления и указания причины остановки", "С проверки багажника"], k: 1, e: "Сначала представление (имя, звание) и причина остановки." },
+  { q: "Как правильно остановить транспорт?", a: ["Перекрыть полосу своим авто", "Выбрать безопасное место и включить спецсигналы", "Остановиться вплотную к водителю"], k: 1, e: "Безопасное место, дистанция и предупреждающие сигналы." },
+  { q: "Как обращаться к гражданину по Уставу LSPD?", a: ["На «ты», сокращённо", "На «Вы», вежливо и по регламенту", "Как удобно сотруднику"], k: 1, e: "Устав требует вежливого обращения на «Вы»." },
+  { q: "Когда разрешено применять физическую силу (ФП)?", a: ["При любом неповиновении", "Только при реальной угрозе жизни/здоровью", "Всегда после второго вопроса"], k: 1, e: "Сила — только соразмерно реальной угрозе." },
+  { q: "Огнестрельное оружие применяется…", a: ["При угрозе жизни сотрудника или граждан", "При отказе показать документы", "При оскорблении сотрудника"], k: 0, e: "Оружие — крайняя мера при угрозе жизни." },
+  { q: "Код 10-20 означает…", a: ["Местоположение", "Нужна помощь", "Задержанный"], k: 0, e: "10-20 — сообщение о местоположении." },
+  { q: "Код 10-4 означает…", a: ["Принято / понял", "Отбой", "Погоня"], k: 0, e: "10-4 — подтверждение приёма информации." },
+  { q: "Код 10-50 означает…", a: ["ДТП", "Патрулирование", "Остановка ТС"], k: 0, e: "10-50 — дорожно-транспортное происшествие." },
+  { q: "Код 10-15 означает…", a: ["Задержанный под стражей", "Конец смены", "Проверка документов"], k: 0, e: "10-15 — задержанный / лицо под стражей." },
+  { q: "Водитель отказался предоставить документы. Действия?", a: ["Отпустить без последствий", "Зафиксировать отказ, доложить старшему и действовать по регламенту", "Сразу применить оружие"], k: 1, e: "Отказ фиксируется, решение — по регламенту с докладом." },
+  { q: "Какое правило НЕ относится к трафик-стопу?", a: ["Проверка документов и причины остановки", "Безопасная дистанция и наблюдение", "Обыск багажника без оснований"], k: 2, e: "Обыск без оснований запрещён Уставом." },
+];
+
+function viewTrainer() {
+  if (!S.trainer) S.trainer = { answers: [], done: false };
+  const st = S.trainer;
+  const score = st.answers.reduce((n, a, i) => n + (a === EXAM_QUESTIONS[i].k ? 1 : 0), 0);
+  const wrong = st.answers.map((a, i) => (a !== EXAM_QUESTIONS[i].k ? i : -1)).filter(i => i >= 0);
+  const passed = score >= 10;
+
+  if (!st.done) {
+    return `
+    <div class="page-head">
+      <h2 class="grad-text">🎓 Тренажёр экзамена</h2>
+      <span class="chip rank">${EXAM_QUESTIONS.length} вопросов · проходной 10/12</span>
+    </div>
+    <div class="glass card trainer-list">
+      ${EXAM_QUESTIONS.map((item, i) => `<div class="tr-q">
+        <b>${i + 1}. ${esc(item.q)}</b>
+        <div class="tr-opts">${item.a.map((v, j) => `
+          <label class="tr-opt"><input type="radio" name="q${i}" value="${j}"><span>${esc(v)}</span></label>`).join("")}</div>
+      </div>`).join("")}
+      <button class="btn btn-primary shine" id="trainerSubmit" type="button">Проверить ответы</button>
+    </div>`;
+  }
+
+  return `
+  <div class="page-head">
+    <h2 class="grad-text">🎓 Тренажёр экзамена</h2>
+    <span class="chip rank">${EXAM_QUESTIONS.length} вопросов · проходной 10/12</span>
+  </div>
+  <div class="glass card trainer-result ${passed ? "ok" : "bad"}">
+    <b>${score}/${EXAM_QUESTIONS.length} — ${passed ? "Сдано ✅" : "Не сдано ✖"}</b>
+    <span class="hint">${passed ? "Отличный результат — допускаетесь к экзамену у инструктора." : "Повторите материал и попробуйте снова (проходной балл — 10/12)."}</span>
+    ${wrong.length ? `<div class="trainer-review">${wrong.map(i => `
+      <div class="tr-row">
+        <b>${i + 1}. ${esc(EXAM_QUESTIONS[i].q)}</b>
+        <span class="tr-bad">Ваш ответ: ${esc(EXAM_QUESTIONS[i].a[st.answers[i]] ?? "—")}</span>
+        <span class="tr-ok">Верно: ${esc(EXAM_QUESTIONS[i].a[EXAM_QUESTIONS[i].k])}</span>
+        <span class="hint">${esc(EXAM_QUESTIONS[i].e)}</span>
+      </div>`).join("")}</div>` : ""}
+    <button class="btn btn-primary shine" id="trainerRestart" type="button">Пройти заново</button>
+  </div>`;
+}
+
+function bindTrainer() {
+  if (!S.trainer) S.trainer = { answers: [], done: false };
+  const submit = document.getElementById("trainerSubmit");
+  if (submit) submit.onclick = () => {
+    const answers = EXAM_QUESTIONS.map((_, i) => {
+      const el = document.querySelector(`input[name="q${i}"]:checked`);
+      return el ? Number(el.value) : -1;
+    });
+    S.trainer = { answers, done: true };
+    renderView();
+  };
+  const restart = document.getElementById("trainerRestart");
+  if (restart) restart.onclick = () => { S.trainer = { answers: [], done: false }; renderView(); };
+}
+
+/* Статистика инструктора + ТОП-3 недели */
+function instructorStats(byId, byNick) {
+  const nick = String(byNick || "").toLowerCase();
+  const list = (S.reports || []).filter(r =>
+    (byId && r.instructorId === byId) || (nick && String(r.instructorName || "").toLowerCase() === nick));
+  const ex = examField();
+  const examValue = r => String((ex ? r.answers?.[ex.id] : r.answers?.exam) ?? "");
+  const approved = list.filter(r => r.status === "approved");
+  const count = re => approved.filter(r => re.test(examValue(r))).length;
+
+  const weekAgo = Date.now() - 7 * 86400000;
+  const weekly = new Map();
+  for (const r of approved) {
+    if ((r.submittedAt || 0) < weekAgo) continue;
+    const key = r.instructorId || r.instructorName || "—";
+    weekly.set(key, (weekly.get(key) || 0) + 1);
+  }
+  const top = [...weekly.entries()].sort((a, b) => b[1] - a[1]).slice(0, 3);
+  const rank = top.findIndex(([key]) => (byId && key === byId) || (nick && String(key).toLowerCase() === nick)) + 1;
+
+  return {
+    total: list.length,
+    approved: approved.length,
+    pct: list.length ? Math.round(approved.length / list.length * 100) : 0,
+    lectures: count(/лекц/i),
+    traffic: count(/трафик|10-55/i),
+    theory: count(/теор/i),
+    rank,
+  };
+}
+
+const statsCardHtml = (title, st) => `<div class="glass card stats-card">
+  <b>${esc(title)}</b>
+  <div class="st-grid">
+    <span><em>${st.lectures}</em>Лекции</span>
+    <span><em>${st.traffic}</em>Трафик-стоп</span>
+    <span><em>${st.theory}</em>Теория</span>
+    <span><em>${st.pct}%</em>Одобрено</span>
+  </div>
+  <span class="hint">${st.rank ? `Место в ТОП-3 недели: #${st.rank}` : "В ТОП-3 недели пока не входит"} · отчётов: ${st.total}</span>
+</div>`;
+
+/* ============================================================
+   Обращения на главной (жалобы и благодарности) — Commander+
+   ============================================================ */
+function viewFeedback() {
+  if (!canMarkPayout()) {
+    return `<div class="page-head"><h2 class="grad-text">📨 Обращения</h2></div>
+      <div class="glass empty">Раздел доступен Commander of PTD и выше.</div>`;
+  }
+  const rows = S.feedback || [];
+  const kindChip = k => k === "complaint"
+    ? `<span class="chip rejected">Жалоба</span>`
+    : `<span class="chip approved">Благодарность</span>`;
+  return `
+  <div class="page-head">
+    <h2 class="grad-text">📨 Благодарности и жалобы</h2>
+    <div class="fb-toolbar">
+      <span class="chip rank">${rows.filter(r => r.status === "new").length} новых</span>
+      <button class="btn btn-sm" id="fbRefresh" type="button">⟳ Обновить</button>
+    </div>
+  </div>
+  <div class="glass table-wrap cardify">
+    ${rows.length ? `<table>
+      <thead><tr><th>Дата</th><th>Тип</th><th>Сотрудник</th><th>От кого</th><th>Сообщение</th><th>Доказательства</th><th></th></tr></thead>
+      <tbody>${rows.map(r => `<tr class="${r.status === "new" ? "row-pending" : ""}">
+        <td data-l="Дата" class="muted" style="white-space:nowrap">${esc(fmt(r.at))}</td>
+        <td data-l="Тип">${kindChip(r.kind)}</td>
+        <td data-l="Сотрудник"><b>${esc(r.targetNick || "—")}</b></td>
+        <td data-l="От кого">${esc(r.authorNick || "—")}</td>
+        <td data-l="Сообщение" style="max-width:420px">${esc(r.message || "")}</td>
+        <td data-l="Доказательства">${r.proof ? `<a class="link-grad" href="${esc(r.proof)}" target="_blank" rel="noopener noreferrer">Ссылка ↗</a>` : "—"}</td>
+        <td><div class="fb-toolbar">
+          <button class="btn btn-sm ${r.status === "new" ? "btn-ok" : ""}" data-fb-mark="${esc(r.id)}" data-fb-status="${r.status === "new" ? "reviewed" : "new"}">${r.status === "new" ? "Рассмотрено" : "Вернуть"}</button>
+          ${btnTrashHtml(`data-fb-del="${esc(r.id)}"`, "Удалить обращение")}
+        </div></td>
+      </tr>`).join("")}</tbody></table>`
+      : (S.feedbackLoaded ? `<div class="empty">Обращений пока нет</div>` : skeletonRows(6, 4))}
+  </div>`;
+}
+
+function bindFeedback() {
+  const btn = document.getElementById("fbRefresh");
+  if (btn) btn.onclick = () => loadFeedback();
+  if (!S.feedbackLoaded) loadFeedback();
+}
+
+async function loadFeedback() {
+  try {
+    const rows = await dbCall({ op: "feedbackList" }, { timeout: 10000, retries: 0 });
+    S.feedback = Array.isArray(rows) ? rows : [];
+    S.feedbackLoaded = true;
+  } catch (ex) {
+    toast(authErrorRu(ex), "bad");
+  }
+  if (S.view === "feedback") renderView();
+}
+
 function viewDash() {
   const s = reportStats();
   const scope = can("can_view_all_reports") ? "Все отчёты системы" : "Ваши отчёты";
@@ -2003,6 +2240,7 @@ function viewDash() {
     ${isMvp(nickOf(S.profile)) ? `<span class="chip mvp">MVP недели</span>` : ""}
   </div>
   ${dashExtrasHtml()}
+  ${statsCardHtml("Моя эффективность", instructorStats(myId(), S.profile?.nickname))}
   ${S.siteConfig.lockdown ? `<div class="lockdown-banner">
     <span class="lockdown-banner-dot"></span>
     <b>CODE RED // TACTICAL ALERT</b>
@@ -2482,7 +2720,7 @@ function usersTableHtml() {
     const canEdit = canManagePos(u);
     const editsOrder = !!u.pending; // оптимистичная строка «в процессе»
     return `<tr class="${editsOrder ? "row-pending" : ""}" data-uid="${esc(u.id)}">
-      <td data-l="Сотрудник">${profileCardHtml(nickOf(u), posBadge(u))}</td>
+      <td data-l="Сотрудник">${profileCardHtml(nickOf(u), posBadge(u))}${activityBadge(u)}</td>
       <td data-l="Логин"><code class="login-code">${esc(loginOf(u))}</code></td>
       <td><div class="fb-toolbar">
         ${canEdit ? `<button class="btn btn-sm btn-ghost btn-icon" data-staff-edit="${esc(u.id)}" title="Изменить ник, пароль и должность" aria-label="Изменить сотрудника">
@@ -2792,6 +3030,11 @@ function rosterCardHtml(u) {
       <div class="roster-id">
         <b class="roster-nick" title="${esc(nick)}">${esc(nick)}</b>
         ${isMvp(nick) ? `<span class="chip mvp">MVP</span>` : ""}
+        ${activityBadge({ id: u.id, nickname: nick, createdAt: u.createdAt })}
+        <span class="roster-stat-line">${(() => {
+          const st = instructorStats(u.id, nick);
+          return `Лекции ${st.lectures} · 10-55 ${st.traffic} · Теория ${st.theory} · ${st.pct}% одобрено`;
+        })()}</span>
         <span class="roster-date">В системе с ${esc(rosterDate(u.created_at))}</span>
       </div>
       ${me ? `<span class="roster-me" title="Это вы">вы</span>` : ""}
@@ -4238,6 +4481,52 @@ function sitePreviewHtml() {
   </div>`;
 }
 
+/* ============================================================
+   Безопасность и входы (Developer / Curator of PTD)
+   ============================================================ */
+function viewSecurity() {
+  if (!canDeleteRecords()) {
+    return `<div class="page-head"><h2 class="grad-text">🛡 Безопасность и входы</h2></div>
+      <div class="glass empty">Раздел доступен Developer и Curator of PTD.</div>`;
+  }
+  const rows = S.security || [];
+  return `
+  <div class="page-head">
+    <h2 class="grad-text">🛡 Безопасность и входы</h2>
+    <div class="fb-toolbar"><button class="btn btn-sm" id="secRefresh" type="button">⟳ Обновить</button></div>
+  </div>
+  <div class="glass table-wrap cardify">
+    ${rows.length ? `<table>
+      <thead><tr><th>Время</th><th>Сотрудник</th><th>Логин</th><th>Статус</th><th>Устройство</th></tr></thead>
+      <tbody>${rows.map(r => `<tr>
+        <td data-l="Время" class="muted" style="white-space:nowrap">${esc(fmt(r.at))}</td>
+        <td data-l="Сотрудник"><b>${esc(r.nickname || "—")}</b></td>
+        <td data-l="Логин"><code class="login-code">${esc(r.login || "—")}</code></td>
+        <td data-l="Статус"><span class="chip ${r.status === "ok" ? "approved" : "rejected"}">${r.status === "ok" ? "Успешный вход" : "Неверный пароль"}</span></td>
+        <td data-l="Устройство" class="muted" style="max-width:340px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(r.userAgent || "—")}</td>
+      </tr>`).join("")}</tbody></table>`
+      : (S.securityLoaded ? `<div class="empty">Записей пока нет</div>` : skeletonRows(5, 5))}
+  </div>
+  <div class="glass card hint">Журнал входов: ник, логин, устройство (User-Agent), статус и точное время. Фиксируются успешные входы и попытки с неверным паролем.</div>`;
+}
+
+function bindSecurity() {
+  const btn = document.getElementById("secRefresh");
+  if (btn) btn.onclick = () => loadSecurityLogs();
+  if (!S.securityLoaded) loadSecurityLogs();
+}
+
+async function loadSecurityLogs() {
+  try {
+    const rows = await dbCall({ op: "securityLogs" }, { timeout: 10000, retries: 0 });
+    S.security = Array.isArray(rows) ? rows : [];
+    S.securityLoaded = true;
+  } catch (ex) {
+    toast(authErrorRu(ex), "bad");
+  }
+  if (S.view === "security") renderView();
+}
+
 function viewSite() {
   if (!isDev())
     return `<div class="page-head"><h2 class="grad-text">⚙️ Конфигуратор сайта</h2></div>
@@ -4714,7 +5003,46 @@ document.addEventListener("click", e => {
   const app = target.closest("[data-del-a]");
   if (app) { e.stopPropagation(); deleteRecord("applications", app.dataset.delA, app.dataset.delKind || ""); return; }
   const vote = target.closest("[data-poll-vote]");
-  if (vote) { e.stopPropagation(); pollVote(Number(vote.dataset.pollVote)); }
+  if (vote) { e.stopPropagation(); pollVote(Number(vote.dataset.pollVote)); return; }
+  const payMark = target.closest("[data-pay-mark]");
+  if (payMark) {
+    e.stopPropagation();
+    const userId = payMark.dataset.payMark;
+    if (!confirm("Подтвердить выплату «Выдано в игре»?")) return;
+    dbCall({ op: "payoutMark", userId }, { timeout: 12000, retries: 0 })
+      .then(res => {
+        S.reports = (S.reports || []).map(r => (r.instructorId === userId && r.status === "approved" ? { ...r, paidOut: true } : r));
+        toast(`Выплата подтверждена · ${fmtMoney(Number(res?.sum) || 0)}`, "ok");
+        if (S.view === "reports") renderView();
+      })
+      .catch(ex => toast(authErrorRu(ex), "bad"));
+    return;
+  }
+  const fbMark = target.closest("[data-fb-mark]");
+  if (fbMark) {
+    e.stopPropagation();
+    const id = fbMark.dataset.fbMark;
+    const status = fbMark.dataset.fbStatus || "reviewed";
+    dbCall({ op: "feedbackMark", id, status }, { timeout: 10000, retries: 0 })
+      .then(() => {
+        S.feedback = (S.feedback || []).map(r => (r.id === id ? { ...r, status } : r));
+        if (S.view === "feedback") renderView();
+      })
+      .catch(ex => toast(authErrorRu(ex), "bad"));
+    return;
+  }
+  const fbDel = target.closest("[data-fb-del]");
+  if (fbDel) {
+    e.stopPropagation();
+    if (!confirm("Удалить обращение навсегда?")) return;
+    dbCall({ op: "feedbackDelete", id: fbDel.dataset.fbDel }, { timeout: 10000, retries: 0 })
+      .then(() => {
+        S.feedback = (S.feedback || []).filter(r => r.id !== fbDel.dataset.fbDel);
+        if (S.view === "feedback") renderView();
+        toast("Обращение удалено", "ok");
+      })
+      .catch(ex => toast(authErrorRu(ex), "bad"));
+  }
 }, true);
 // Мобильная навигация: бургер и закрытие по клику на затемнение
 document.getElementById("btnBurger").onclick = toggleMobileNav;

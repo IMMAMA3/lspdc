@@ -589,7 +589,145 @@ document.addEventListener("click", e => {
   if (target) sounds.click();
 }, true);
 
+/* ============================================================
+   Книга благодарностей и жалоб на сотрудников PTD (главная)
+   ============================================================ */
+const LF_KEY = "lspd_feedback_at_v1";
+const LF_COOLDOWN = 30 * 60 * 1000;
+
+function lfApiUrl() {
+  try {
+    const base = String(window.__LSPD_API_BASE__ || "").replace(/\/+$/, "");
+    if (base) return base + "/api/db";
+    const origin = window.location && window.location.origin;
+    return origin === "https://lspdc.vercel.app" ? "/api/db" : "https://lspdc.vercel.app/api/db";
+  } catch (error) {
+    return "/api/db";
+  }
+}
+
+async function lfCall(body) {
+  const resp = await fetch(lfApiUrl(), {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+    cache: "no-store",
+    credentials: "same-origin",
+  });
+  const json = await resp.json().catch(() => ({ ok: false, message: "Сервер недоступен" }));
+  if (!json.ok) throw Object.assign(new Error(json.message || "Ошибка отправки"), { code: json.code });
+  return json.data;
+}
+
+function initFeedbackForm() {
+  const host = document.querySelector("main") || document.body;
+  if (!host || document.getElementById("landFeedback")) return;
+
+  const wrap = document.createElement("section");
+  wrap.id = "landFeedback";
+  wrap.className = "glass card land-feedback";
+  wrap.innerHTML = `
+    <h3>Благодарности и жалобы на сотрудников PTD</h3>
+    <div class="lf-kinds">
+      <button type="button" class="lf-kind active" data-lf-kind="thanks">Благодарность</button>
+      <button type="button" class="lf-kind" data-lf-kind="complaint">Жалоба</button>
+    </div>
+    <div class="lf-grid">
+      <label class="field"><span>Ник сотрудника PTD</span><input id="lfTarget" maxlength="41" placeholder="Ivan_Petrov"></label>
+      <label class="field"><span>Ваш игровой ник</span><input id="lfAuthor" maxlength="41" placeholder="John_Carter"></label>
+    </div>
+    <label class="field"><span>Сообщение (минимум 20 символов)</span>
+      <textarea id="lfMessage" maxlength="1000" placeholder="Опишите ситуацию по существу…"></textarea></label>
+    <label class="field"><span>Ссылка на доказательства (обязательна для жалобы)</span>
+      <input id="lfProof" maxlength="240" placeholder="https://imgur.com/…"></label>
+    <input class="lf-hp" id="lfHp" type="text" tabindex="-1" autocomplete="off" aria-hidden="true">
+    <div class="lf-captcha">
+      <span id="lfCaptchaQ">Проверка: …</span>
+      <input id="lfCaptchaA" type="text" inputmode="numeric" placeholder="ответ" autocomplete="off">
+      <button type="button" class="lf-kind" id="lfCaptchaReload">↻</button>
+    </div>
+    <button class="btn btn-primary shine" id="lfSubmit" type="button">Отправить обращение</button>
+    <div class="lf-error" id="lfError" hidden></div>
+    <div class="lf-note">Одно обращение раз в 30 минут. Сообщения проверяются руководством PTD (Commander и выше).</div>`;
+  host.appendChild(wrap);
+
+  const el = id => wrap.querySelector(id);
+  const err = el("#lfError");
+  let kind = "thanks";
+  let captcha = null;
+
+  const paintKind = () => wrap.querySelectorAll("[data-lf-kind]").forEach(b =>
+    b.classList.toggle("active", b.dataset.lfKind === kind));
+
+  const loadCaptcha = async () => {
+    el("#lfCaptchaQ").textContent = "Проверка: …";
+    try {
+      captcha = await lfCall({ op: "feedbackCaptcha" });
+      el("#lfCaptchaQ").textContent = `Проверка: ${captcha.a} + ${captcha.b} = ?`;
+    } catch (error) {
+      captcha = null;
+      el("#lfCaptchaQ").textContent = "Проверка недоступна — обновите страницу";
+    }
+  };
+
+  wrap.querySelectorAll("[data-lf-kind]").forEach(b => b.onclick = () => { kind = b.dataset.lfKind; paintKind(); });
+  el("#lfCaptchaReload").onclick = loadCaptcha;
+  loadCaptcha();
+
+  el("#lfSubmit").onclick = async () => {
+    const btn = el("#lfSubmit");
+    const fail = msg => { err.className = "lf-error"; err.hidden = false; err.textContent = msg; };
+    err.hidden = true;
+
+    const nick = /^[A-Za-zА-Яа-яЁё]{2,20}[_ ][A-Za-zА-Яа-яЁё]{2,20}$/;
+    const targetNick = el("#lfTarget").value.trim();
+    const authorNick = el("#lfAuthor").value.trim();
+    const message = el("#lfMessage").value.trim();
+    const proof = el("#lfProof").value.trim();
+    const hp = el("#lfHp").value.trim();
+    const answer = el("#lfCaptchaA").value.trim();
+
+    if (!nick.test(targetNick) || !nick.test(authorNick)) return fail("Укажите ник сотрудника и свой игровой ник в формате Имя_Фамилия.");
+    if (message.length < 20) return fail("Сообщение слишком короткое — минимум 20 символов.");
+    if (/^(.)\1{9,}$/.test(message)) return fail("Похоже на флуд: напишите осмысленный текст.");
+    if (kind === "complaint" && !/^https?:\/\/\S+$/i.test(proof)) return fail("Для жалобы нужна ссылка на доказательства.");
+    if (!captcha) return fail("Проверка недоступна — обновите страницу.");
+    if (!answer) return fail("Введите ответ на проверочный вопрос.");
+
+    const last = Number(localStorage.getItem(LF_KEY) || 0);
+    if (last && Date.now() - last < LF_COOLDOWN) {
+      return fail(`Повторно отправить можно через ${Math.ceil((LF_COOLDOWN - (Date.now() - last)) / 60000)} мин.`);
+    }
+
+    btn.disabled = true;
+    const original = btn.textContent;
+    btn.textContent = "⏳ Отправка…";
+    try {
+      await lfCall({
+        op: "feedbackSend",
+        data: {
+          kind, targetNick, authorNick, message, proof, hp,
+          captcha: { answer: Number(answer), mac: captcha.mac, issuedAt: captcha.issuedAt },
+        },
+      });
+      localStorage.setItem(LF_KEY, String(Date.now()));
+      el("#lfMessage").value = "";
+      el("#lfProof").value = "";
+      el("#lfCaptchaA").value = "";
+      err.className = "lf-note";
+      err.hidden = false;
+      err.textContent = "Обращение отправлено — руководство PTD рассмотрит его. Спасибо!";
+      loadCaptcha();
+    } catch (error) {
+      fail(error?.message || "Не удалось отправить обращение.");
+    }
+    btn.disabled = false;
+    btn.textContent = original;
+  };
+}
+
 initSparkles();
+initFeedbackForm();
 cards = [...document.querySelectorAll(".land-app[data-kind]")].map(setupCard);
 initStatusCheck();
 loadForms();
