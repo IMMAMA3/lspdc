@@ -1398,6 +1398,29 @@ input[type="range"]{accent-color:var(--accent-color,#3B82F6)}
 .chip.act.idle{background:rgba(245,158,11,.1);color:#FBBF24;border:1px solid rgba(245,158,11,.2)}
 .chip.act.ok{background:rgba(255,255,255,.04);color:var(--muted);border:1px solid rgba(255,255,255,.08)}
 
+/* ---------- Компактная колонка «Сотрудник» и тактические кнопки ---------- */
+.cell-nick-row{display:flex;align-items:center;gap:8px;min-width:0}
+.cell-nick-row .cp-nick{text-decoration:underline;text-underline-offset:3px;text-decoration-color:rgba(255,255,255,.22)}
+.act-tag{
+  display:inline-flex;align-items:center;gap:5px;flex:0 0 auto;
+  font:600 11px/1 "Segoe UI",sans-serif;letter-spacing:.2px;white-space:nowrap;
+}
+.act-tag i{width:6px;height:6px;border-radius:50%;background:currentColor;opacity:.9}
+.act-tag.ok{color:rgba(52,211,153,.9)}
+.act-tag.idle{color:rgba(251,191,36,.95)}
+.cp-rank .chip{font-size:11px;padding:1px 8px;line-height:1.5}
+
+.tbl-actions{display:flex;align-items:center;gap:6px}
+.tbl-act{
+  display:inline-grid;place-items:center;width:32px;height:32px;padding:0;
+  border-radius:9px;border:1px solid rgba(255,255,255,.1);background:rgba(255,255,255,.04);
+  color:#94A3B8;cursor:pointer;
+  transition:color .16s var(--ease), background .16s var(--ease), border-color .16s var(--ease);
+}
+.tbl-act:hover{color:#FFF;background:rgba(255,255,255,.08);border-color:rgba(255,255,255,.2)}
+.tbl-act.danger:hover{color:#FB7185;border-color:rgba(244,63,94,.3);background:rgba(244,63,94,.1)}
+.tbl-act:focus-visible{outline:2px solid rgba(92,147,232,.6);outline-offset:2px}
+
 /* ---------- Тренажёр экзамена ---------- */
 .trainer-list{display:grid;gap:14px}
 .tr-q{display:grid;gap:8px}
