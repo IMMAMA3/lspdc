@@ -1095,6 +1095,16 @@ function initAuth() {
   const form = document.getElementById("loginForm");
   const submit = document.getElementById("authSubmit");
   const err = document.getElementById("loginError");
+  if (!form || !submit || !err) return;
+
+  /* Страховка: если обработчик submit не навесился (сторонний сбой модуля),
+     кнопка всё равно отправит форму. */
+  submit.addEventListener("click", e => {
+    if (form.onsubmit) return;
+    e.preventDefault();
+    if (typeof form.requestSubmit === "function") form.requestSubmit();
+    else form.submit();
+  });
 
   form.onsubmit = async e => {
     e.preventDefault();
@@ -4655,6 +4665,10 @@ function openDeduct(userId) {
 /* ---------- Инициализация ---------- */
 // Конфигуратор сайта: берём уже применённый bootstrap-конфиг (SSR/кэш),
 // подписываемся на фоновые обновления и снимаем анти-мерцающий экран.
+/* Форма входа инициализируется ПЕРВОЙ: даже если любой из блоков ниже
+   упадёт, кнопка «Войти →» продолжит работать. */
+try { initAuth(); } catch (error) { console.error("[boot] initAuth:", error); }
+
 try {
   applySiteConfig(S.siteConfig, { rerender: false });
 } catch (error) {
@@ -4662,7 +4676,9 @@ try {
   S.siteConfig = normSiteConfig(SITE_DEFAULTS);
 }
 if (typeof window !== "undefined" && window.LSPD_SITE && window.LSPD_SITE.subscribe) {
-  window.LSPD_SITE.subscribe(cfg => applySiteConfig(cfg));
+  window.LSPD_SITE.subscribe(cfg => {
+    try { applySiteConfig(cfg); } catch (error) { console.error("[site_config] подписка:", error); }
+  });
 }
 loadSiteConfig();
 if (typeof window !== "undefined" && window.LSPD_SITE && window.LSPD_SITE.hydrate) {
