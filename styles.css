@@ -410,6 +410,49 @@ html{scroll-padding-top:120px}
 /* Превью капсулы в редакторе «Дизайн префиксов» */
 .user-pill.preview .user-pill-btn{cursor:default}
 .user-pill.preview .user-pill-chev{display:none}
+/* ---------- Мини-профиль «ник + префикс» в таблицах ---------- */
+.cell-profile{display:flex;align-items:center;gap:12px;min-width:0}
+.cp-avatar{
+  width:32px;height:32px;flex:0 0 32px;border-radius:8px;
+  display:grid;place-items:center;
+  background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.1);
+  font:700 11px/1 "Segoe UI",sans-serif;letter-spacing:.4px;color:#CBD5E1;
+}
+.cp-text{display:grid;gap:6px;min-width:0}
+.cp-nick{
+  font:600 14px/1 "Segoe UI",sans-serif;color:#E2E8F0;letter-spacing:.1px;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+}
+.cp-rank{display:flex;min-width:0}
+.cp-rank .chip{padding:1px 8px;font-size:11px;line-height:1.5;gap:4px;border-radius:6px;max-width:100%}
+.cp-rank .chip .pfx-ico{width:11px;height:11px}
+.cp-rank .pfx-text{max-width:168px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+@media(max-width:520px){
+  .cell-profile{gap:9px}
+  .cp-nick{font-size:13px}
+}
+
+/* ---------- Мета-строка модалки: номер · автор · дата · статус ---------- */
+.modal-sub.modal-meta{
+  display:flex;flex-wrap:wrap;align-items:center;gap:10px;
+  margin-top:10px;font-size:12px;
+}
+.mm-id{
+  padding:2px 8px;border-radius:6px;
+  background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.1);
+  font:600 11.5px/1.5 ui-monospace,Consolas,"Courier New",monospace;color:#94A3B8;
+}
+.mm-sep{width:1px;height:14px;flex:0 0 1px;background:rgba(255,255,255,.1)}
+.mm-author{display:inline-flex;align-items:center;gap:8px;min-width:0}
+.mm-nick{
+  font:600 13px/1.2 "Segoe UI",sans-serif;color:#E2E8F0;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.mm-rank{display:inline-flex;min-width:0}
+.mm-rank .chip{padding:1px 8px;font-size:11px;line-height:1.55;gap:4px;border-radius:6px}
+.mm-rank .chip .pfx-ico{width:11px;height:11px}
+.mm-date{color:#94A3B8;font-size:12px;white-space:nowrap}
+
 /* Отступ сверху учитывает высоту липкой шапки — заголовки разделов всегда полностью видны */
 .content{width:min(1440px,calc(100% - 28px));margin:26px auto 60px;display:grid;gap:18px;padding-top:10px}
 /* Внутренние фильтры страниц (вкладки внутри разделов, НЕ шапка) */

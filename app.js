@@ -386,6 +386,25 @@ const posBadge = u => {
    поэтому в самой шапке нет лишних кнопок. */
 const userInitials = nick => rosterInitials(nick);
 
+/* Мини-профиль «аватар + ник + ранг» для таблиц: компактный аватар 32×32
+   с инициалами и две аккуратные строки справа (ник + изящный префикс). */
+const profileCardHtml = (nick, badgeHtml = "") => `
+  <div class="cell-profile">
+    <span class="cp-avatar" aria-hidden="true">${esc(userInitials(nick || ""))}</span>
+    <span class="cp-text">
+      <b class="cp-nick">${esc(nick || "—")}</b>
+      ${badgeHtml ? `<span class="cp-rank">${badgeHtml}</span>` : ""}
+    </span>
+  </div>`;
+
+/* Автор в мета-строке модалки: ник и префикс в одну линию, зазор 8px */
+const modalAuthorHtml = (nick, badgeHtml = "") => `
+  <span class="mm-author">
+    <b class="mm-nick">${esc(nick || "—")}</b>
+    ${badgeHtml ? `<span class="mm-rank">${badgeHtml}</span>` : ""}
+  </span>`;
+
+
 /* Закрыть меню профиля */
 function closeUserMenu() {
   const pill = document.getElementById("userPill");
@@ -1804,7 +1823,7 @@ function viewReports() {
     const firstVal = f0 ? String(r.answers?.[f0.id] ?? "—") : "—";
     return `<tr>
       <td data-l="Отчёт">#${r.id.slice(0, 5).toUpperCase()}<span class="sub">${fmt(r.submittedAt)}</span></td>
-      <td data-l="Инструктор"><b>${esc(inst ? nickOf(inst) : r.instructorName || "—")}</b><span class="sub">${inst ? posBadge(inst) : ""}</span></td>
+      <td data-l="Инструктор">${profileCardHtml(inst ? nickOf(inst) : (r.instructorName || "—"), inst ? posBadge(inst) : "")}</td>
       <td data-l="Курсант">${esc(firstVal.length > 24 ? firstVal.slice(0, 24) + "…" : firstVal)}</td>
       <td data-l="Статус">${statusChip(r.status)}</td>
       <td><div class="fb-toolbar">
@@ -1961,7 +1980,15 @@ function openReview(id, editMode, approveMode = false, rejectMode = false) {
 
   openModal(`
     <h3>${title}</h3>
-    <div class="modal-sub">#${r.id.slice(0, 5).toUpperCase()} · ${esc(inst ? nickOf(inst) : r.instructorName || "")} ${inst ? posBadge(inst) : ""} · ${fmt(r.submittedAt)} ${statusChip(r.status)}</div>
+    <div class="modal-sub modal-meta">
+      <span class="mm-id">#${r.id.slice(0, 5).toUpperCase()}</span>
+      <span class="mm-sep" aria-hidden="true"></span>
+      ${modalAuthorHtml(inst ? nickOf(inst) : (r.instructorName || "—"), inst ? posBadge(inst) : "")}
+      <span class="mm-sep" aria-hidden="true"></span>
+      <span class="mm-date">${fmt(r.submittedAt)}</span>
+      <span class="mm-sep" aria-hidden="true"></span>
+      ${statusChip(r.status)}
+    </div>
     <div class="qa" id="reviewAnswers">${qa}</div>
     ${approveMode && paid > 0 ? `<div class="hint" style="margin-top:10px">💡 При одобрении инструктору будет зачислено <b style="color:var(--ok)">${fmtMoney(paid)}</b></div>` : ""}
     ${review ? `<div class="review-box" style="margin-top:14px">
@@ -2226,9 +2253,8 @@ function usersTableHtml() {
     const canEdit = canManagePos(u);
     const editsOrder = !!u.pending; // оптимистичная строка «в процессе»
     return `<tr class="${editsOrder ? "row-pending" : ""}" data-uid="${esc(u.id)}">
-      <td data-l="Сотрудник"><b class="cell-nick">${esc(nickOf(u))}</b></td>
+      <td data-l="Сотрудник">${profileCardHtml(nickOf(u), posBadge(u))}</td>
       <td data-l="Логин"><code class="login-code">${esc(loginOf(u))}</code></td>
-      <td data-l="Должность">${posBadge(u)}</td>
       <td><div class="fb-toolbar">
         ${canEdit ? `<button class="btn btn-sm btn-ghost btn-icon" data-staff-edit="${esc(u.id)}" title="Изменить ник, пароль и должность" aria-label="Изменить сотрудника">
           <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8"
@@ -2239,7 +2265,7 @@ function usersTableHtml() {
     </tr>`;
   }).join("");
   return `<table>
-      <thead><tr><th>Сотрудник</th><th>Логин</th><th>Должность</th><th>Действия</th></tr></thead>
+      <thead><tr><th>Сотрудник</th><th>Логин</th><th>Действия</th></tr></thead>
       <tbody>${rows}</tbody>
     </table>
     <div class="hint" style="padding:12px 14px;border-top:1px solid var(--stroke)">Права определяет матрица «Права должностей». Назначать можно только должности ниже своей: Curator управляет всеми до Assist. Curator, Developer — любыми. Ник, пароль и должность меняются в одном окне (✏️). Ник и логин хранятся в постоянной БД и не меняются при смене должности.</div>`;
@@ -2307,7 +2333,9 @@ function openStaffEdit(id) {
   if (!u) return;
   openModal(`
     <h3>Изменить сотрудника</h3>
-    <div class="modal-sub">${posBadge(u)} · ${esc(nickOf(u))}</div>
+    <div class="modal-sub modal-meta">
+      ${modalAuthorHtml(nickOf(u), posBadge(u))}
+    </div>
     <div class="grid" style="gap:12px">
       <label class="field"><span>Игровой никнейм</span><input id="seNick" value="${esc(nickOf(u))}" maxlength="41"></label>
       <label class="field"><span>Логин для входа</span><input id="seLogin" value="${esc(loginOf(u))}" maxlength="32"></label>
@@ -3024,8 +3052,8 @@ function renderLogsBody() {
       <thead><tr><th>Дата</th><th>Инициатор</th><th>Сотрудник</th><th>Действие</th><th>Изменение ранга</th><th>Причина</th></tr></thead>
       <tbody>${shown.map(r => `<tr>
         <td data-l="Дата" class="muted" style="white-space:nowrap">${esc(r.date)}</td>
-        <td data-l="Инициатор"><b>${esc(r.who)}</b></td>
-        <td data-l="Сотрудник"><b>${esc(r.whom)}</b></td>
+        <td data-l="Инициатор">${profileCardHtml(r.who)}</td>
+        <td data-l="Сотрудник">${profileCardHtml(r.whom)}</td>
         <td data-l="Действие">${logActionChip(r.act)}</td>
         <td data-l="Изменение ранга">${logRankCell(r.oldR, r.newR)}</td>
         <td data-l="Причина" class="muted">${esc(r.why || "—")}</td>
@@ -4076,7 +4104,7 @@ function viewPayroll() {
       <thead><tr><th>Сотрудник</th><th>Баланс</th><th></th></tr></thead>
       <tbody>
         ${S.users.filter(u => u.role !== "developer").map(u => `<tr>
-          <td data-l="Сотрудник">${esc(nickOf(u))}<span class="sub">${posBadge(u)}</span></td>
+          <td data-l="Сотрудник">${profileCardHtml(nickOf(u), posBadge(u))}</td>
           <td data-l="Баланс" style="font-weight:800;color:${balanceOf(u.id) < 0 ? "var(--bad)" : "var(--ok)"}">${fmtMoney(balanceOf(u.id))}</td>
           <td><button class="btn btn-sm btn-bad" data-deduct="${u.id}">Списать</button></td>
         </tr>`).join("")}
@@ -4134,7 +4162,11 @@ function openDeduct(userId) {
   if (!u) return;
   openModal(`
     <h3>Списание с баланса</h3>
-    <div class="modal-sub">${esc(nickOf(u))} ${posBadge(u)} · баланс: <b style="color:${balanceOf(u.id) < 0 ? "var(--bad)" : "var(--ok)"}">${fmtMoney(balanceOf(u.id))}</b></div>
+    <div class="modal-sub modal-meta">
+      ${modalAuthorHtml(nickOf(u), posBadge(u))}
+      <span class="mm-sep" aria-hidden="true"></span>
+      <span class="mm-date">баланс: <b style="color:${balanceOf(u.id) < 0 ? "var(--bad)" : "var(--ok)"}">${fmtMoney(balanceOf(u.id))}</b></span>
+    </div>
     <div class="review-box">
       <label class="field"><span>Сумма ($)</span><input type="number" id="deductAmount" min="1" step="100" placeholder="например, 5000"></label>
       <label class="field"><span>Причина (обязательно)</span><textarea id="deductReason" placeholder="Например: выплачено в игре"></textarea></label>
