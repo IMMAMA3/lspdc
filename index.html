@@ -5,6 +5,18 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>LSPD Center · Evolve RP (Saint-Louis)</title>
   <meta name="description" content="LSPD Center · Evolve RP (Saint-Louis) — официальный портал департамента полиции Лос-Сантоса: требования и онлайн-заявления на контрактную службу и в Полицейскую Академию, проверка статуса заявки.">
+  <!-- Zero-Flash: конфиг применяется из SSR/localStorage ДО первой отрисовки -->
+  <style>
+    html[data-site-boot]{background:#111318}
+    html[data-site-boot] body{visibility:hidden}
+    html[data-site-boot]::before{
+      content:"LSPD OS // SYNC";position:fixed;inset:0;z-index:9999;display:grid;place-items:center;
+      background:radial-gradient(900px 520px at 50% -10%,rgba(59,130,246,.18),transparent 62%),#111318;
+      color:#8B93A7;font:700 11px/1 Consolas,monospace;letter-spacing:2.6px
+    }
+    html[data-site-boot="hydrating"]{background:var(--bg,#111318)}
+  </style>
+  <script src="site-bootstrap.js"></script>
   <link rel="stylesheet" href="styles.css">
   <link rel="stylesheet" href="landing.css">
 </head>

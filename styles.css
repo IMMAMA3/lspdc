@@ -982,7 +982,8 @@ html[data-motion="glass"] .topbar{background:linear-gradient(160deg,rgba(255,255
 /* ============================================================
    Code Red / Lockdown — режим повышенной готовности
    ============================================================ */
-body.lockdown::after{
+body.lockdown::after,
+html[data-lockdown="1"] body::after{
   content:"";position:fixed;inset:0;z-index:140;pointer-events:none;
   box-shadow:inset 0 0 0 2px rgba(239,68,68,.6),inset 0 0 70px rgba(239,68,68,.12);
   animation:lockdownPulse 2.4s ease-in-out infinite;

@@ -54,6 +54,8 @@ lib/
   apiResult.ts       единый формат ответа и коды ошибок
   text.ts, types.ts  нормализация строк, типы таблиц
 app.js, landing.js, bbcode.js, config.js, site-theme.js,
+site-bootstrap.js    zero-flash чтение site_config до первой отрисовки
+middleware.ts        SSR-предзагрузка site_config (Vercel Edge)
 index.html, ptd/index.html, setup.html
 supabase/schema.sql  схема БД (выполнить один раз в SQL Editor)
 scripts/             локальные проверки (импорты, self-test на in-memory БД)
@@ -304,6 +306,31 @@ Dev Settings. Настройки лежат единым JSON-объектом �
 * **Тех. работы.** Обычные роли видят только экран обслуживания (навигация и
   данные кабинета скрыты), Developer всегда работает, Curator of PTD — если
   включён тумблер «Пускать Curator of PTD».
+
+### Мгновенная загрузка настроек (Zero-Flash)
+
+Настройки `site_config` применяются **до первой отрисовки**, без кадра стандартной темы:
+
+* **`site-bootstrap.js`** — классический (не module) скрипт в `<head>`. Синхронно
+  читает `localStorage["lspdc_site_config_v1"]`, сразу выставляет
+  `--accent-color`, `data-bg`, `data-motion`, `data-lockdown` на `<html>`.
+  Повторный вход и `F5` открываются уже в нужной теме.
+* **`middleware.ts`** (Vercel Edge Middleware) — серверная предзагрузка для
+  **самых первых посетителей**: до отдачи `/` и `/ptd` читает `site_config`
+  из Supabase и вставляет `window.__LSPD_SITE_SERVER_CONFIG__` в первый
+  HTML-ответ (аналог SSR-провайдера для статического проекта). Любой сбой
+  middleware безопасно отдаёт обычный HTML.
+* **Анти-мерцание.** Пока конфиг не применён, `<html data-site-boot>` скрывает
+  `body`; для первого визита показывается нейтральный `LSPD OS // SYNC`, а не
+  стандартный дизайн. После применения конфига `app.js` / `landing.js` вызывают
+  `LSPD_SITE.hydrate()` и страница открывается. Есть страховочный таймаут.
+* **Фоновая синхронизация.** При старте bootstrap сверяет кэш с `/api/db`
+  (`siteConfigGet`, `no-store`), при изменениях обновляет `localStorage` и
+  рассылает подписчикам `lspd:site-config`. `sync` кабинета и
+  `academyFormGet` главной тоже несут свежий `site_config`.
+* **Сохранение Developer'ом** сразу пишет Supabase и `localStorage`
+  (`LSPD_SITE.saveLocal`), а событие `storage` применяет изменения во всех
+  открытых вкладках без перезагрузки.
 
 ### Раздел «Состав отдела» (`/ptd/roster`)
 

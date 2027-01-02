@@ -112,6 +112,11 @@ const PTD_RANK_ORDER = [
   "сержант", "младший сержант", "офицер", "кадет",
 ];
 
+/* ---------- Конфигурация сайта из zero-flash bootstrap ---------- */
+/* site-bootstrap.js в <head> уже прочитал SSR/localStorage и выставил
+   CSS-переменные. Здесь берём тот же объект синхронно — без мигания. */
+const bootSiteConfig = (typeof window !== "undefined" && window.LSPD_SITE && window.LSPD_SITE.config) || null;
+
 /* ---------- Состояние (зеркало данных сервера) ---------- */
 const S = {
   profile: null,   // профиль текущего пользователя (таблица users)
@@ -136,7 +141,7 @@ const S = {
   acForms: { academy: null, contract: null }, // две независимые формы заявлений (конструктор)
   rbac: null,     // метаданные RBAC от сервера (positions/perms)
   prefixes: null, // дизайн префиксов (бейджей) должностей из app_settings
-  siteConfig: normSiteConfig(SITE_DEFAULTS), // конфигуратор сайта (app_settings → site_config)
+  siteConfig: normSiteConfig(bootSiteConfig || SITE_DEFAULTS), // конфигуратор сайта (SSR/кэш → site_config)
   siteLoaded: false, // конфигурация получена с сервера
   soundSeen: null,   // счётчики «новых» заявок/отчётов для звука уведомления
 };
@@ -538,12 +543,31 @@ function applyVisuals(cfg) {
   syncCountdownTimer();
 }
 
+/* Кэш для следующего F5: пишем только реальный конфиг, не стартовые дефолты */
+function persistSiteConfig(cfg) {
+  try {
+    const boot = typeof window !== "undefined" ? window.LSPD_SITE : null;
+    if (!boot || typeof boot.saveLocal !== "function") return;
+    const normalized = normSiteConfig(cfg);
+    const isDefault = JSON.stringify(normalized) === JSON.stringify(normSiteConfig(SITE_DEFAULTS));
+    if (!boot.config && isDefault) return; // первый ответ ещё не пришёл — не кэшируем дефолт
+    boot.saveLocal(normalized, true); // silent: интерфейс уже применён выше
+  } catch {
+    /* localStorage недоступен — работаем без кэша */
+  }
+}
+
 /* Сохранённая конфигурация: применяется целиком (после save/sync/старта) */
 function applySiteConfig(raw, { rerender = true } = {}) {
   const prev = S.siteConfig || SITE_DEFAULTS;
   const cfg = normSiteConfig(raw);
+  const first = !S.siteLoaded;
+  const changed = first || JSON.stringify(prev) !== JSON.stringify(cfg);
   S.siteConfig = cfg;
   S.siteLoaded = true;
+  persistSiteConfig(cfg); // кэш самовосстанавливается, даже если его очистили
+  // Фоновый sync без изменений не трогает тикер/шапку (иначе перезапускалась бы бегущая строка)
+  if (!changed) return;
   applyVisuals(cfg);
   if (!S.inApp || !rerender) return;
   const maintenanceChanged = maintenanceBlocked(prev) !== maintenanceBlocked(cfg);
@@ -562,9 +586,16 @@ function previewSiteConfig(cfg) {
   applyVisuals(normSiteConfig(cfg));
 }
 
-/* Загрузка конфигурации при старте (одна операция, без циклов) */
+/* Загрузка конфигурации при старте: bootstrap уже сделал запрос (или SSR),
+   поэтому здесь только дожидаемся результата — без второго запроса. */
 async function loadSiteConfig() {
   try {
+    const boot = typeof window !== "undefined" ? window.LSPD_SITE : null;
+    if (boot && boot.ready) {
+      const cfg = await boot.ready;
+      if (cfg) applySiteConfig(cfg);
+      return S.siteConfig;
+    }
     const res = await dbCall({ op: "siteConfigGet" }, { timeout: 9000, retries: 1 });
     if (res?.config) applySiteConfig(res.config);
   } catch (e) {
@@ -3614,10 +3645,10 @@ function bindSite() {
     save.innerHTML = "⏳ Сохранение...";
     try {
       const res = await dbCall({ op: "siteConfigSave", config: draft }, { timeout: 12000, retries: 0 });
-      S.siteConfig = normSiteConfig(res?.config || draft);
       siteDraft = null;
       siteDirty = false;
-      applySiteConfig(S.siteConfig);
+      // applySiteConfig увидит старый S.siteConfig → применит и запишет кэш (localStorage)
+      applySiteConfig(normSiteConfig(res?.config || draft));
       toast("Конфигурация сайта сохранена ✅", "ok");
       renderView();
     } catch (ex) {
@@ -3643,10 +3674,9 @@ function bindSite() {
       yes.textContent = "⏳ Сброс...";
       try {
         const res = await dbCall({ op: "siteConfigSave", reset: true }, { timeout: 12000, retries: 0 });
-        S.siteConfig = normSiteConfig(res?.config || SITE_DEFAULTS);
         siteDraft = null;
         siteDirty = false;
-        applySiteConfig(S.siteConfig);
+        applySiteConfig(normSiteConfig(res?.config || SITE_DEFAULTS));
         closeModal();
         toast("Все настройки сброшены к стандарту ✅", "ok");
         renderView();
@@ -3773,10 +3803,16 @@ function openDeduct(userId) {
   };
 }
 /* ---------- Инициализация ---------- */
-// Конфигуратор сайта: безопасные значения сразу (тема, фон, шапка),
-// затем одна операция siteConfigGet — без циклов запросов.
-applySiteConfig(SITE_DEFAULTS, { rerender: false });
+// Конфигуратор сайта: берём уже применённый bootstrap-конфиг (SSR/кэш),
+// подписываемся на фоновые обновления и снимаем анти-мерцающий экран.
+applySiteConfig(S.siteConfig, { rerender: false });
+if (typeof window !== "undefined" && window.LSPD_SITE && window.LSPD_SITE.subscribe) {
+  window.LSPD_SITE.subscribe(cfg => applySiteConfig(cfg));
+}
 loadSiteConfig();
+if (typeof window !== "undefined" && window.LSPD_SITE && window.LSPD_SITE.hydrate) {
+  window.LSPD_SITE.hydrate();
+}
 
 /* UI Sound FX: контекст AudioContext создаём по первому жесту пользователя,
    клик по кнопкам озвучиваем делигированием (без внешних mp3-файлов). */

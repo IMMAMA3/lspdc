@@ -93,7 +93,9 @@ function toast(msg, type = "") {
    Конфигуратор сайта: тема, шапка, тикер, ЧС, виджет сервера
    и режим технических работ (настройки приходят в academyFormGet)
    ============================================================ */
-let siteConfig = normSiteConfig(SITE_DEFAULTS);
+const bootSiteConfig = (typeof window !== "undefined" && window.LSPD_SITE && window.LSPD_SITE.config) || null;
+let siteConfig = normSiteConfig(bootSiteConfig || SITE_DEFAULTS);
+let siteReady = false;
 const sounds = createUiSounds(() => siteConfig);
 let maintenanceTimer = null;
 
@@ -181,8 +183,29 @@ function applyMaintenance(cfg) {
   if (!maintenanceTimer) maintenanceTimer = setInterval(() => tickCountdowns(screen), 1000);
 }
 
+/* Кэш для следующего F5: не пишем стартовые дефолты до первого ответа */
+function persistSiteConfig(cfg) {
+  try {
+    const boot = window.LSPD_SITE;
+    if (!boot || typeof boot.saveLocal !== "function") return;
+    const normalized = normSiteConfig(cfg);
+    const isDefault = JSON.stringify(normalized) === JSON.stringify(normSiteConfig(SITE_DEFAULTS));
+    if (!boot.config && isDefault) return;
+    boot.saveLocal(normalized, true);
+  } catch {
+    /* localStorage недоступен — работаем без кэша */
+  }
+}
+
 function applySiteConfig(raw) {
-  siteConfig = normSiteConfig(raw);
+  const next = normSiteConfig(raw);
+  const first = !siteReady;
+  const changed = first || JSON.stringify(siteConfig) !== JSON.stringify(next);
+  siteReady = true;
+  siteConfig = next;
+  persistSiteConfig(next); // кэш самовосстанавливается, даже если его очистили
+  // academyFormGet/bootstrap присылают конфиг повторно — не перерисовываем тикер зря
+  if (!changed) return;
   applyTheme(siteConfig);
   applyParticles(siteConfig);
   applyBranding(siteConfig);
@@ -548,8 +571,14 @@ function initStatusCheck() {
 }
 
 /* ---------- Инициализация ---------- */
-// Безопасные настройки сразу (тема, шапка, фон), затем — из academyFormGet
-applySiteConfig(SITE_DEFAULTS);
+// Уже применённый bootstrap-конфиг (SSR/кэш) + тихая синхронизация
+applySiteConfig(siteConfig);
+if (typeof window !== "undefined" && window.LSPD_SITE && window.LSPD_SITE.subscribe) {
+  window.LSPD_SITE.subscribe(cfg => applySiteConfig(cfg));
+}
+if (typeof window !== "undefined" && window.LSPD_SITE && window.LSPD_SITE.hydrate) {
+  window.LSPD_SITE.hydrate();
+}
 
 /* UI Sound FX: контекст создаём по первому жесту, клики озвучиваем без mp3 */
 document.addEventListener("pointerdown", () => sounds.unlock(), { once: true });

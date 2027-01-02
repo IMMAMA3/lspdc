@@ -4,6 +4,18 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>LSPD Center — первичная настройка</title>
+  <!-- Zero-Flash: тема из кэша/сервера до первой отрисовки -->
+  <style>
+    html[data-site-boot]{background:#111318}
+    html[data-site-boot] body{visibility:hidden}
+    html[data-site-boot]::before{
+      content:"LSPD OS // SYNC";position:fixed;inset:0;z-index:9999;display:grid;place-items:center;
+      background:radial-gradient(900px 520px at 50% -10%,rgba(59,130,246,.18),transparent 62%),#111318;
+      color:#8B93A7;font:700 11px/1 Consolas,monospace;letter-spacing:2.6px
+    }
+  </style>
+  <script src="site-bootstrap.js"></script>
+  <script>window.LSPD_SITE && window.LSPD_SITE.hydrate();</script>
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
