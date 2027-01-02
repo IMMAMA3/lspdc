@@ -2706,6 +2706,31 @@ const posOptionsHtml = (includeDev, selected = "") => Object.entries(POSITIONS)
   .map(([k, v]) => `<option value="${k}" ${k === selected ? "selected" : ""}>${esc(v.title)} · ур. ${v.level}</option>`)
   .join("");
 
+/* ---------- Дисциплинарные взыскания: счётчики и бейджи ---------- */
+const DISC_WARN_MAX = 3;
+const DISC_REP_MAX = 3;
+const warningsOf = u => Math.max(0, +u?.warningsCount || 0);
+const reprimandsOf = u => Math.max(0, +u?.reprimandsCount || 0);
+const warningsLockedOf = u => u?.warningsLocked === true;
+/* Компактные индикаторы взысканий (только если есть что показывать) */
+const discBadgesHtml = u => {
+  const w = warningsOf(u), r = reprimandsOf(u), locked = warningsLockedOf(u);
+  if (!w && !r && !locked) return "";
+  return `<span class="disc-badges">
+    ${w ? `<span class="disc-badge disc-warn" title="Предупреждения: ${w} из ${DISC_WARN_MAX}">Пред: ${w}/${DISC_WARN_MAX}</span>` : ""}
+    ${r ? `<span class="disc-badge disc-rep" title="Выговоры: ${r} из ${DISC_REP_MAX}">Выг: ${r}/${DISC_REP_MAX}</span>` : ""}
+    ${locked && !w ? `<span class="disc-badge disc-lock" title="Выдача предупреждений заблокирована — выдавайте только выговоры">Пред: блок</span>` : ""}
+  </span>`;
+};
+/* Взыскания: право матрицы + только сотрудники строго ниже по рангу */
+const canSanction = u => {
+  if (!u || u.id === myId()) return false;
+  if (isDev()) return true;
+  if (!(can("can_issue_warnings") || can("can_issue_sanctions"))) return false;
+  if (positionOf(u) === "developer") return false;
+  return posLevel(u) < posLevel();
+};
+
 function viewUsers() {
   const myLvl = posLevel();
   // Создавать можно только должности строго ниже своей (Developer — любые)
@@ -2773,6 +2798,7 @@ function usersTableHtml() {
         <div class="staff-id">
           <b class="cp-nick">${esc(nickOf(u))}</b>
           <span class="staff-rank">${posBadge(u)}</span>
+          ${discBadgesHtml(u)}
           ${activityBadge(u)}
         </div>
       </td>
@@ -2781,6 +2807,10 @@ function usersTableHtml() {
         ${canEdit ? `<button class="tbl-act" data-staff-edit="${esc(u.id)}" title="Изменить ник, логин, пароль и должность" aria-label="Изменить сотрудника">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8"
                stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>
+        </button>` : ""}
+        ${canSanction(u) ? `<button class="tbl-act" data-sanction="${esc(u.id)}" title="Взыскания: предупреждения и выговоры" aria-label="Взыскания">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8"
+               stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v18"/><path d="M5 7h14"/><path d="M5 7l-3 6a3 3 0 0 0 6 0z"/><path d="M19 7l-3 6a3 3 0 0 0 6 0z"/></svg>
         </button>` : ""}
         ${u.id !== myId() && (isDev() || can("can_delete_users") || can("can_manage_users") || can("can_manage_staff")) ? `<button class="tbl-act danger" data-del-u="${esc(u.id)}" title="Удалить аккаунт" aria-label="Удалить аккаунт">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8"
@@ -2863,6 +2893,7 @@ function openStaffEdit(id) {
     <h3>Изменить сотрудника</h3>
     <div class="modal-sub modal-meta">
       ${modalAuthorHtml(nickOf(u), posBadge(u))}
+      ${discBadgesHtml(u) ? `<span class="mm-sep" aria-hidden="true"></span>${discBadgesHtml(u)}` : ""}
     </div>
     <div class="grid" style="gap:12px">
       <label class="field"><span>Игровой никнейм</span><input id="seNick" value="${esc(nickOf(u))}" maxlength="41"></label>
@@ -2872,8 +2903,11 @@ function openStaffEdit(id) {
     </div>
     <div class="modal-actions">
       <button class="btn btn-ghost" data-close>Отмена</button>
+      ${canSanction(u) ? `<button class="btn btn-ghost" id="seDisc">⚖️ Взыскания</button>` : ""}
       <button class="btn btn-primary shine" id="seSave">Сохранить</button>
     </div>`);
+  const discBtn = document.getElementById("seDisc");
+  if (discBtn) discBtn.onclick = () => openSanction(id);
   const btn = document.getElementById("seSave");
   btn.onclick = async () => {
     const nickname = nickNorm(document.getElementById("seNick").value);
@@ -2916,9 +2950,83 @@ function openStaffEdit(id) {
   };
 }
 
+/* Модалка взысканий: предупреждения (лимит 3) и выговоры (лимит 3) */
+function openSanction(id) {
+  const u = S.users.find(x => x.id === id);
+  if (!u) return;
+  if (!canSanction(u)) { toast("Недостаточно прав для взысканий этому сотруднику", "bad"); return; }
+  const locked = warningsLockedOf(u);
+  openModal(`
+    <h3>Дисциплинарные взыскания</h3>
+    <div class="modal-sub modal-meta">
+      ${modalAuthorHtml(nickOf(u), posBadge(u))}
+      <span class="mm-sep" aria-hidden="true"></span>
+      <span class="mm-date">${discBadgesHtml(u) || "взысканий нет"}</span>
+    </div>
+    <div class="grid" style="gap:12px">
+      <div class="disc-grid">
+        <button class="btn btn-sm disc-warn-btn" data-disc-add="warning" ${locked ? "disabled" : ""}
+          title="${locked ? "Выдача предупреждений заблокирована — выдавайте только выговоры" : "Выдать предупреждение"}">+1 Предупреждение</button>
+        <button class="btn btn-sm btn-bad" data-disc-add="reprimand" title="Выдать выговор">+1 Выговор</button>
+        <button class="btn btn-sm btn-ghost" data-disc-remove="warning" title="Снять предупреждение">−1 Предупреждение</button>
+        <button class="btn btn-sm btn-ghost" data-disc-remove="reprimand" title="Снять выговор">−1 Выговор</button>
+      </div>
+      ${locked ? `<div class="hint disc-lock-hint">Выдача предупреждений заблокирована — выдавайте только выговоры</div>` : ""}
+      <label class="field"><span>Причина (обязательно)</span><textarea id="discReason" placeholder="Например: нарушение регламента PTD"></textarea></label>
+      <div id="discError" class="form-error" hidden></div>
+      <div class="hint">3 предупреждения → автоматически выговор и блокировка предупреждений. 3 выговора → перевод на Officer of PTD.</div>
+    </div>
+    <div class="modal-actions"><button class="btn btn-ghost" data-close>Закрыть</button></div>`);
+
+  const reasonEl = document.getElementById("discReason");
+  const errEl = document.getElementById("discError");
+  const buttons = [...document.querySelectorAll("[data-disc-add],[data-disc-remove]")];
+  const fail = msg => { errEl.hidden = false; errEl.textContent = msg; toast(msg, "bad"); };
+
+  const send = async (kind, action, btn) => {
+    const reason = reasonEl.value.trim();
+    errEl.hidden = true;
+    if (!reason) return fail("Укажите причину взыскания");
+    if (action === "add" && kind === "warning" && locked) {
+      return fail("Выдача предупреждений заблокирована — выдавайте только выговоры");
+    }
+    const label = btn ? btn.innerHTML : "";
+    buttons.forEach(b => { b.disabled = true; });
+    if (btn) btn.innerHTML = "⏳ Отправка...";
+    try {
+      const res = await dbCall({ op: "sanction", id: u.id, kind, action, reason }, { timeout: 10000, retries: 0 });
+      if (res?.user) Object.assign(u, res.user);
+      /* «Состав отдела»: счётчики и должность обновляем без лишнего запроса */
+      if (S.view === "roster" && Array.isArray(S.roster.users)) {
+        S.roster.users = S.roster.users.map(x => x.id === u.id ? {
+          ...x, role: positionOf(u),
+          warningsCount: warningsOf(u), reprimandsCount: reprimandsOf(u), warningsLocked: warningsLockedOf(u),
+        } : x);
+        renderRosterBody();
+      }
+      closeModal();
+      const what = kind === "warning" ? "предупреждение" : "выговор";
+      toast(action === "add" ? `Выдан ${what}: ${nickOf(u)}` : `Снят ${what}: ${nickOf(u)}`, action === "add" ? "bad" : "ok");
+      dbCall({ op: "list", col: "users" })
+        .then(rows => { applyUsers(rows); updateUsersTable(); })
+        .catch(() => { });
+    } catch (ex) {
+      buttons.forEach(b => { b.disabled = false; });
+      if (btn) btn.innerHTML = label;
+      fail(authErrorRu(ex));
+    }
+  };
+
+  buttons.forEach(b => b.onclick = () => {
+    const kind = b.dataset.discAdd || b.dataset.discRemove;
+    send(kind, b.dataset.discAdd ? "add" : "remove", b);
+  });
+}
+
 /* Перепривязка обработчиков списка сотрудников (оптимистичные действия) */
 function bindUsersTable() {
   document.querySelectorAll("[data-staff-edit]").forEach(b => b.onclick = () => openStaffEdit(b.dataset.staffEdit));
+  document.querySelectorAll("[data-sanction]").forEach(b => b.onclick = () => openSanction(b.dataset.sanction));
   document.querySelectorAll("[data-del-u]").forEach(b => b.onclick = async () => {
     const u = S.users.find(x => x.id === b.dataset.delU);
     if (!u) return;
@@ -3092,6 +3200,7 @@ function rosterCardHtml(u) {
         <b class="roster-nick" title="${esc(nick)}">${esc(nick)}</b>
         ${isMvp(nick) ? `<span class="chip mvp">MVP</span>` : ""}
         ${activityBadge({ id: u.id, nickname: nick, createdAt: u.createdAt })}
+        ${discBadgesHtml(u)}
         <span class="roster-stat-line">${(() => {
           const st = instructorStats(u.id, nick);
           return `Лекции ${st.lectures} · 10-55 ${st.traffic} · Теория ${st.theory} · ${st.pct}% одобрено`;
@@ -3113,6 +3222,7 @@ function rosterTableHtml(list) {
         <td data-l="Сотрудник"><div class="roster-cell">
           <span class="roster-avatar sm" aria-hidden="true">${ROSTER_SHIELD}</span>
           <b class="cell-nick">${esc(u.nickname || "—")}</b>
+          ${discBadgesHtml(u)}
         </div></td>
         <td data-l="Должность">${rosterBadge(u)}</td>
         <td data-l="В системе с" class="muted">${esc(rosterDate(u.created_at))}</td>
@@ -3232,7 +3342,12 @@ async function loadRoster(force = false) {
     const res = await dbCall({ op: "roster" }, { timeout: 10000, retries: 1 });
     S.roster.users = (Array.isArray(res?.users) ? res.users : [])
       .filter(u => u && u.id && u.nickname)
-      .map(u => ({ id: String(u.id), nickname: String(u.nickname), role: String(u.role || ""), created_at: u.created_at || "" }));
+      .map(u => ({
+        id: String(u.id), nickname: String(u.nickname), role: String(u.role || ""), created_at: u.created_at || "",
+        warningsCount: Math.max(0, +u.warningsCount || 0),
+        reprimandsCount: Math.max(0, +u.reprimandsCount || 0),
+        warningsLocked: u.warningsLocked === true,
+      }));
     S.roster.loadedAt = Date.now();
     S.roster.status = "ready";
   } catch (ex) {

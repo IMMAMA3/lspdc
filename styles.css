@@ -1632,6 +1632,24 @@ input[type="range"]{accent-color:var(--accent-color,#3B82F6)}
   font-size:12px;line-height:1.55;color:var(--muted);
 }
 .sc-note.danger{border-color:rgba(239,68,68,.4);background:rgba(239,68,68,.08);color:#E5B9BF}
+
+/* ---------- Дисциплинарные взыскания: компактные индикаторы ---------- */
+.disc-badges{display:inline-flex;align-items:center;gap:4px;flex-wrap:wrap;vertical-align:middle}
+.disc-badge{
+  display:inline-flex;align-items:center;height:18px;padding:0 6px;border-radius:999px;
+  font:700 10.5px/1 Consolas,monospace;letter-spacing:.3px;white-space:nowrap;
+  border:1px solid transparent;background:rgba(255,255,255,.05)
+}
+.disc-badge.disc-warn{color:#F0B429;border-color:rgba(240,180,41,.38);background:rgba(240,180,41,.12)}
+.disc-badge.disc-rep{color:var(--bad);border-color:rgba(232,119,140,.4);background:rgba(232,119,140,.13)}
+.disc-badge.disc-lock{color:#9AA3B2;border-color:rgba(154,163,178,.34);background:rgba(154,163,178,.12)}
+.disc-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.disc-warn-btn{border:1px solid rgba(240,180,41,.42);color:#F0B429;background:rgba(240,180,41,.1)}
+.disc-warn-btn:hover:not(:disabled){background:rgba(240,180,41,.18)}
+.disc-warn-btn:disabled{opacity:.45;cursor:not-allowed}
+.disc-lock-hint{color:#F0B429}
+@media (max-width:560px){.disc-grid{grid-template-columns:1fr}}
+
 .sc-brand-preview{
   display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:12px 14px;border-radius:12px;
   border:1px solid var(--stroke);background:rgba(13,16,22,.4);
