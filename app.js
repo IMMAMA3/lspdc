@@ -706,7 +706,11 @@ function notifHtml(n) {
     title = `<b class="nc-nick">${esc(p.nick)}</b>, ваш отчёт${details} ` +
       `<span class="${p.kind === "approved" ? "nc-ok" : "nc-bad"}">${statusText}</span>`;
   } else if (p.kind === "role") {
-    title = `<b class="nc-nick">${esc(p.nick)}</b> <span class="nc-badge">${esc(p.badge)}</span>`;
+    const roleKey = Object.keys(POSITIONS).find(k => POSITIONS[k].title === String(p.badge || "").trim()) || "";
+    title = `<b class="nc-nick">${esc(p.nick)}</b> ` +
+      (roleKey
+        ? `<span class="nc-prefix">${prefixBadge(roleKey)}</span>`
+        : `<span class="nc-badge">${esc(p.badge)}</span>`);
     sub = `<div class="nc-sub">твоя должность изменена</div>`;
   } else {
     title = `<span class="nc-plain">${esc(n?.message || "")}</span>`;

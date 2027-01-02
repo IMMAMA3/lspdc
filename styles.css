@@ -281,6 +281,11 @@ html{scroll-padding-top:120px}
 }
 .nc-plain{color:#E6EAF2;font-weight:600}
 .nc-sub{margin-top:4px;font:600 11.5px/1.4 "Segoe UI",sans-serif;color:var(--muted)}
+/* Кастомный префикс должности (дизайн Developer) внутри уведомления */
+.nc-prefix{display:inline-flex;align-items:center;vertical-align:middle;min-width:0}
+.nc-prefix .chip{padding:0 7px;font-size:10.5px;line-height:1.8;border-radius:6px;gap:4px;max-width:200px}
+.nc-prefix .chip .pfx-ico{width:10px;height:10px}
+.nc-prefix .pfx-text{max-width:160px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .nc-reason{
   margin-top:6px;font:600 11.5px/1.5 "Segoe UI",sans-serif;color:#FDA4AF;
   word-break:break-word;
