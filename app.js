@@ -1922,17 +1922,14 @@ function countdownText(ms) {
   const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60);
   return `${d}д ${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
 }
-function tickCountdowns() {
-  document.querySelectorAll("[data-countdown]").forEach(el => {
-    const until = Number(el.dataset.countdown) || 0;
-    el.textContent = countdownText(until - Date.now());
-  });
+function tickDashCountdowns() {
+  tickCountdowns(document);
 }
 function startCountdownTicker() {
   if (countdownTimer) return;
   countdownTimer = setInterval(() => {
     if (typeof document !== "undefined" && document.hidden) return;
-    if (document.querySelector("[data-countdown]")) tickCountdowns();
+    if (document.querySelector("[data-countdown]")) tickDashCountdowns();
   }, 1000);
 }
 
