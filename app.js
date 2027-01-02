@@ -4435,43 +4435,43 @@ function bindSite() {
     previewSiteConfig(draft);
   };
 
-  const bindSwitch = (id, apply) => {
+  const bindExtraSwitch = (id, apply) => {
     const el = document.getElementById(id);
     if (el) el.onchange = () => { apply(el.checked); touch({ rerender: true }); };
   };
-  bindSwitch("siteSpotlight", v => { fxDraft().cursorSpotlight = v; });
-  bindSwitch("siteScanlines", v => { fxDraft().scanlines = v; });
-  bindSwitch("siteEasterEgg", v => { fxDraft().easterEgg = v; });
-  bindSwitch("siteAcademyOpen", v => { recDraft().academyOpen = v; });
-  bindSwitch("siteContractOpen", v => { recDraft().contractOpen = v; });
-  bindSwitch("siteStrictProof", v => { payDraft().strictProof = v; });
-  bindSwitch("sitePushToasts", v => { draft.notify = { ...(draft.notify || {}), pushToasts: v }; });
-  bindSwitch("siteWatermark", v => { draft.security = { ...(draft.security || {}), watermark: v }; });
+  bindExtraSwitch("siteSpotlight", v => { fxDraft().cursorSpotlight = v; });
+  bindExtraSwitch("siteScanlines", v => { fxDraft().scanlines = v; });
+  bindExtraSwitch("siteEasterEgg", v => { fxDraft().easterEgg = v; });
+  bindExtraSwitch("siteAcademyOpen", v => { recDraft().academyOpen = v; });
+  bindExtraSwitch("siteContractOpen", v => { recDraft().contractOpen = v; });
+  bindExtraSwitch("siteStrictProof", v => { payDraft().strictProof = v; });
+  bindExtraSwitch("sitePushToasts", v => { draft.notify = { ...(draft.notify || {}), pushToasts: v }; });
+  bindExtraSwitch("siteWatermark", v => { draft.security = { ...(draft.security || {}), watermark: v }; });
 
-  const bindText = (id, apply) => {
+  const bindExtraText = (id, apply) => {
     const el = document.getElementById(id);
     if (el) el.oninput = () => { apply(el.value); markSiteDirty(); previewSiteConfig(draft); };
   };
-  bindText("siteCountdownTitle", v => { draft.countdown = { ...(draft.countdown || {}), title: v }; });
-  bindText("siteCountdownUntil", v => { draft.countdown = { ...(draft.countdown || {}), until: siteFromLocalInput(v) }; });
-  bindText("sitePollQuestion", v => { draft.poll = { ...(draft.poll || {}), question: v }; });
-  [0, 1, 2].forEach(i => bindText(`sitePollOpt${i}`, v => {
+  bindExtraText("siteCountdownTitle", v => { draft.countdown = { ...(draft.countdown || {}), title: v }; });
+  bindExtraText("siteCountdownUntil", v => { draft.countdown = { ...(draft.countdown || {}), until: siteFromLocalInput(v) }; });
+  bindExtraText("sitePollQuestion", v => { draft.poll = { ...(draft.poll || {}), question: v }; });
+  [0, 1, 2].forEach(i => bindExtraText(`sitePollOpt${i}`, v => {
     const opts = [...((draft.poll && draft.poll.options) || ["", "", ""])];
     opts[i] = v;
     draft.poll = { ...(draft.poll || {}), options: opts };
   }));
-  bindText("siteSocialLabel", v => { draft.social = { ...(draft.social || {}), label: v }; });
-  bindText("siteSocialUrl", v => { draft.social = { ...(draft.social || {}), url: v }; });
-  bindText("siteMvp", v => { draft.staff = { ...(draft.staff || {}), mvp: v }; });
+  bindExtraText("siteSocialLabel", v => { draft.social = { ...(draft.social || {}), label: v }; });
+  bindExtraText("siteSocialUrl", v => { draft.social = { ...(draft.social || {}), url: v }; });
+  bindExtraText("siteMvp", v => { draft.staff = { ...(draft.staff || {}), mvp: v }; });
 
-  const bindNum = (id, apply) => {
+  const bindExtraNum = (id, apply) => {
     const el = document.getElementById(id);
     if (el) el.oninput = () => { apply(Number(el.value) || 0); markSiteDirty(); };
   };
-  bindNum("siteMinLvlAcademy", v => { recDraft().minLvlAcademy = v; });
-  bindNum("siteMinLvlContract", v => { recDraft().minLvlContract = v; });
-  bindNum("siteCooldownMin", v => { recDraft().cooldownMin = v; });
-  bindNum("siteBaseExam", v => { payDraft().baseExam = v; });
+  bindExtraNum("siteMinLvlAcademy", v => { recDraft().minLvlAcademy = v; });
+  bindExtraNum("siteMinLvlContract", v => { recDraft().minLvlContract = v; });
+  bindExtraNum("siteCooldownMin", v => { recDraft().cooldownMin = v; });
+  bindExtraNum("siteBaseExam", v => { payDraft().baseExam = v; });
   const multi = document.getElementById("siteMultiplier");
   if (multi) multi.onchange = () => { payDraft().multiplier = Number(multi.value) || 1; markSiteDirty(); };
 
