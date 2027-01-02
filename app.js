@@ -5132,12 +5132,185 @@ function openDeduct(userId) {
     btn.textContent = "Списать";
   };
 }
+/* ---------- LSPD OS Console: встроенный веб-терминал PTD ---------- */
+const OSC_COMMANDS = [
+  "help", "clear", "me", "info", "roster", "check", "set",
+  "warn", "unwarn", "reprimand", "unreprimand", "logs", "delreport", "delapp",
+];
+const osc = { open: false, hist: [], idx: 0, busy: false, expanded: false, greeted: false };
+
+function oscEls() {
+  return {
+    panel: document.getElementById("osConsole"),
+    body: document.getElementById("oscBody"),
+    form: document.getElementById("oscForm"),
+    input: document.getElementById("oscInput"),
+    title: document.getElementById("oscTitle"),
+    prompt: document.getElementById("oscPrompt"),
+  };
+}
+
+/* Строка заголовка: PS LSPD-OS:\PTD\{Nick}> */
+function oscPromptText() {
+  const nick = nickOf(S.profile) || "guest";
+  return `PS LSPD-OS:\\PTD\\${nick}>`;
+}
+
+/* Вывод строки: cmd — команда, ok — успех, err — ошибка/отказ, accent/muted — системное */
+function oscAppend(text, kind = "muted") {
+  const { body } = oscEls();
+  if (!body) return;
+  const row = document.createElement("div");
+  row.className = "osc-line osc-" + (kind || "muted");
+  row.textContent = String(text ?? "");
+  body.appendChild(row);
+  while (body.childElementCount > 800) body.removeChild(body.firstElementChild);
+  body.scrollTop = body.scrollHeight;
+}
+
+function oscClear() {
+  const { body } = oscEls();
+  if (body) body.innerHTML = "";
+}
+
+function oscOpen() {
+  const { panel, title, prompt, input } = oscEls();
+  if (!panel || !S.inApp) return;
+  panel.hidden = false;
+  panel.classList.add("is-open");
+  document.documentElement.classList.add("osc-open");
+  const line = oscPromptText();
+  if (title) title.textContent = line;
+  if (prompt) prompt.textContent = line.slice(0, line.length - 1) + ">";
+  const termBtn = document.getElementById("termBtn");
+  if (termBtn) termBtn.setAttribute("aria-expanded", "true");
+  if (!osc.greeted) {
+    osc.greeted = true;
+    oscAppend("LSPD OS Console · оболочка PTD", "accent");
+    oscAppend("help — список команд · Tab — автодополнение · ↑/↓ — история · Esc — закрыть", "muted");
+  }
+  osc.open = true;
+  if (input) { input.value = ""; input.focus({ preventScroll: true }); }
+}
+
+function oscClose() {
+  const { panel } = oscEls();
+  if (!panel) return;
+  panel.classList.remove("is-open");
+  panel.hidden = true;
+  document.documentElement.classList.remove("osc-open");
+  osc.open = false;
+  const termBtn = document.getElementById("termBtn");
+  if (termBtn) { termBtn.setAttribute("aria-expanded", "false"); termBtn.focus({ preventScroll: true }); }
+}
+
+function oscToggle() {
+  if (osc.open) oscClose(); else oscOpen();
+}
+
+/* Выполнение команды: разбор и проверка прав — на сервере (op terminal) */
+async function oscRun(raw) {
+  const cmd = String(raw || "").trim();
+  if (!cmd) return;
+  const { input } = oscEls();
+  oscAppend(oscPromptText() + " " + cmd, "cmd");
+  osc.hist.push(cmd);
+  if (osc.hist.length > 100) osc.hist.shift();
+  osc.idx = osc.hist.length;
+  if (/^clear$/i.test(cmd)) { oscClear(); return; }
+  osc.busy = true;
+  if (input) input.disabled = true;
+  try {
+    const res = await dbCall({ op: "terminal", cmd }, { timeout: 15000, retries: 0 });
+    if (res?.clear) oscClear();
+    const lines = Array.isArray(res?.lines) ? res.lines : [];
+    for (const line of lines) oscAppend(line?.t ?? "", line?.k || "muted");
+    if (!lines.length) oscAppend("(пустой ответ)", "muted");
+    if (res?.user) {
+      const local = S.users.find(x => x.id === res.user.id);
+      if (local) Object.assign(local, res.user);
+      updateUsersTable();
+      if (S.view === "roster") loadRoster(true);
+    }
+    if (res?.refresh) pollNow({ force: true }); // счётчики сайта обновятся фоном
+  } catch (ex) {
+    oscAppend(authErrorRu(ex), "err");
+  }
+  osc.busy = false;
+  if (input) { input.disabled = false; input.value = ""; input.focus({ preventScroll: true }); }
+}
+
+/* Tab — автодополнение команды, ↑/↓ — история */
+function oscOnKey(e) {
+  const { input } = oscEls();
+  if (!input) return;
+  if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+    if (!osc.hist.length) return;
+    e.preventDefault();
+    osc.idx = e.key === "ArrowUp"
+      ? Math.max(0, osc.idx - 1)
+      : Math.min(osc.hist.length, osc.idx + 1);
+    input.value = osc.hist[osc.idx] || "";
+    input.setSelectionRange(input.value.length, input.value.length);
+    return;
+  }
+  if (e.key === "Tab") {
+    e.preventDefault();
+    const parts = input.value.split(/\s+/);
+    const token = (parts[0] || "").toLowerCase();
+    const hits = OSC_COMMANDS.filter(c => c.startsWith(token));
+    if (!hits.length) return;
+    if (hits.length === 1) {
+      parts[0] = hits[0];
+      input.value = parts.join(" ").trim() + " ";
+      input.setSelectionRange(input.value.length, input.value.length);
+    } else {
+      oscAppend(hits.join("  "), "accent");
+    }
+  }
+}
+
+function initConsole() {
+  const termBtn = document.getElementById("termBtn");
+  if (termBtn) termBtn.onclick = () => oscToggle();
+  const closeBtn = document.getElementById("oscClose");
+  if (closeBtn) closeBtn.onclick = () => oscClose();
+  const pinBtn = document.getElementById("oscPin");
+  if (pinBtn) pinBtn.onclick = () => {
+    const { panel } = oscEls();
+    if (!panel) return;
+    osc.expanded = !osc.expanded;
+    panel.classList.toggle("is-expanded", osc.expanded);
+    pinBtn.textContent = osc.expanded ? "▣" : "▢";
+  };
+  const form = document.getElementById("oscForm");
+  if (form) form.addEventListener("submit", e => {
+    e.preventDefault();
+    oscRun(document.getElementById("oscInput")?.value);
+  });
+  const input = document.getElementById("oscInput");
+  if (input) input.addEventListener("keydown", oscOnKey);
+
+  /* Горячие клавиши: ` (ё) — открыть/закрыть, Esc — закрыть */
+  document.addEventListener("keydown", e => {
+    if (e.key === "Escape" && osc.open) { e.preventDefault(); oscClose(); return; }
+    if (e.key !== "`" && e.key !== "ё" && e.key !== "Ё") return;
+    if (e.ctrlKey || e.altKey || e.metaKey || !S.inApp) return;
+    const el = document.activeElement;
+    const typing = !!el && (/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) || el.isContentEditable === true);
+    if (typing) return;
+    e.preventDefault();
+    oscToggle();
+  });
+}
+
 /* ---------- Инициализация ---------- */
 // Конфигуратор сайта: берём уже применённый bootstrap-конфиг (SSR/кэш),
 // подписываемся на фоновые обновления и снимаем анти-мерцающий экран.
 /* Форма входа инициализируется ПЕРВОЙ: даже если любой из блоков ниже
    упадёт, кнопка «Войти →» продолжит работать. */
 try { initAuth(); } catch (error) { console.error("[boot] initAuth:", error); }
+try { initConsole(); } catch (error) { console.error("[boot] initConsole:", error); }
 
 try {
   applySiteConfig(S.siteConfig, { rerender: false });
