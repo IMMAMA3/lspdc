@@ -180,6 +180,84 @@ html{scroll-padding-top:120px}
 }
 .nav-menu-ico{width:16px;height:16px;flex:0 0 auto;opacity:.8}
 
+/* ---------- Колокольчик уведомлений слева от капсулы профиля ---------- */
+/* Контейнер — единственный позиционированный элемент (relative): окно
+   отсчитывается именно от него и никогда не попадает в flex-поток шапки. */
+.notif-wrap{position:relative;z-index:60;flex:0 0 auto;display:flex;align-items:center}
+.notif-btn{
+  position:relative;display:grid;place-items:center;
+  width:40px;height:40px;padding:0;border-radius:12px;
+  border:1px solid rgba(255,255,255,.1);background:rgba(255,255,255,.04);
+  color:var(--ink);cursor:pointer;flex:0 0 auto;
+  transition:background .18s var(--ease), border-color .18s var(--ease), box-shadow .18s var(--ease);
+}
+.notif-btn:hover{background:rgba(255,255,255,.07);border-color:rgba(255,255,255,.16)}
+.notif-btn:focus-visible{outline:2px solid rgba(92,147,232,.6);outline-offset:2px}
+.notif-wrap.open .notif-btn{
+  border-color:rgba(92,147,232,.4);
+  box-shadow:0 0 0 1px rgba(92,147,232,.14), 0 10px 24px rgba(6,8,12,.45)
+}
+/* Счётчик непрочитанных: аккуратная красная точка с числом */
+.notif-badge{
+  position:absolute;top:-5px;right:-5px;min-width:17px;height:17px;padding:0 4px;
+  display:grid;place-items:center;border-radius:9px;
+  background:linear-gradient(180deg,#F43F5E,#DC2626);
+  border:2px solid #12151C;color:#FFF;
+  font:800 10px/1 "Segoe UI",sans-serif;letter-spacing:.2px;
+  box-shadow:0 2px 8px rgba(220,38,38,.45);
+}
+.notif-badge[hidden]{display:none}
+
+/* Выпадающее окно: absolute right-0 top-full, строго под колокольчиком,
+   поверх страницы. Закрытое состояние — display:none (атрибут hidden),
+   поэтому окно физически не участвует в раскладке шапки. */
+.notif-menu{
+  display:none;position:absolute;top:100%;right:0;margin-top:8px;z-index:90;
+  width:min(384px,calc(100vw - 28px));padding:12px;
+  border-radius:16px;border:1px solid rgba(255,255,255,.1);
+  background:#161922;box-shadow:0 24px 48px rgba(4,6,10,.6);
+}
+.notif-menu:not([hidden]){display:flex;flex-direction:column;gap:8px;animation:notifIn .16s var(--ease)}
+@keyframes notifIn{from{opacity:0;transform:translateY(-6px)}to{opacity:1;transform:translateY(0)}}
+.notif-head{
+  display:flex;align-items:center;justify-content:space-between;gap:10px;
+  padding-bottom:8px;border-bottom:1px solid var(--stroke);
+}
+.notif-head b{font-size:13px;font-weight:800;letter-spacing:.2px;color:var(--ink)}
+/* «Прочитать все» — текстовая ссылка, а не белая кнопка */
+.notif-read-all{
+  background:transparent;border:0;padding:0;margin:0;
+  color:#60A5FA;font:600 12px/1 "Segoe UI",sans-serif;letter-spacing:.2px;
+  cursor:pointer;white-space:nowrap;
+  transition:color .16s var(--ease);
+}
+.notif-read-all:hover{color:#93C5FD}
+.notif-read-all:focus-visible{outline:2px solid rgba(96,165,250,.65);outline-offset:3px;border-radius:4px}
+.notif-list{display:grid;gap:2px;align-content:start;overflow:auto;max-height:min(360px,60vh);padding:0}
+.notif-item{
+  position:relative;display:flex;gap:9px;padding:10px 11px;border-radius:10px;
+  border:1px solid transparent;background:transparent;
+}
+.notif-item.unread{
+  background:rgba(92,147,232,.1);border-color:rgba(92,147,232,.28);
+}
+.notif-dot{
+  width:7px;height:7px;flex:0 0 7px;margin-top:6px;border-radius:50%;
+  background:transparent;box-shadow:inset 0 0 0 1px var(--stroke-2);
+}
+.notif-item.unread .notif-dot{background:#F43F5E;box-shadow:0 0 0 1px rgba(244,63,94,.45)}
+.notif-body{display:grid;gap:4px;min-width:0}
+.notif-text{
+  font:600 12.5px/1.45 "Segoe UI",sans-serif;color:var(--ink);
+  word-break:break-word;
+}
+.notif-item.unread .notif-text{font-weight:700}
+.notif-time{font:600 10.5px/1 "Segoe UI",sans-serif;color:var(--muted);letter-spacing:.2px}
+.notif-empty{
+  padding:22px 14px;text-align:center;
+  font:600 12.5px/1.5 "Segoe UI",sans-serif;color:var(--muted);
+}
+
 /* ---------- Профиль справа: одна аккуратная капсула (User Pill) ---------- */
 .user-pill{position:relative;flex:0 0 auto;display:flex;align-items:center}
 .user-pill-btn{
@@ -862,6 +940,8 @@ table.matrix th .sub{display:block;font-size:10.5px;color:var(--muted);text-tran
    к правому краю шапки (position:fixed работает от topbar — у .glass есть transform) */
 @media(max-width:1024px){
   .user-menu{position:fixed;top:80px;right:14px;width:min(280px,calc(100vw - 28px))}
+  /* Окно уведомлений остаётся привязанным к колокольчику (absolute),
+     ширину ограничивает max-width:calc(100vw - 28px) */
 }
 
 /* Узкие экраны: компактная капсула профиля и плитки статистики */
@@ -869,6 +949,7 @@ table.matrix th .sub{display:block;font-size:10.5px;color:var(--muted);text-tran
   .user-pill-text{max-width:104px}
   .user-pill-btn{gap:7px;padding:0 8px 0 3px}
   .user-menu{width:min(268px,calc(100vw - 24px))}
+  .notif-btn{width:36px;height:36px}
   .roster-mode-btn span{display:none}
   .roster-stat{padding:12px}
   .roster-stat b{font-size:19px}

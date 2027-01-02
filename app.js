@@ -141,6 +141,9 @@ const S = {
   acForms: { academy: null, contract: null }, // две независимые формы заявлений (конструктор)
   rbac: null,     // метаданные RBAC от сервера (positions/perms)
   prefixes: null, // дизайн префиксов (бейджей) должностей из app_settings
+  /* Уведомления (колокольчик в шапке): новые сверху + число непрочитанных.
+     Загрузка — при открытии /ptd и при клике на колокольчик (без поллинга). */
+  notif: { rows: [], unread: 0, status: "idle", error: null, loadedAt: 0, open: false },
   siteConfig: normSiteConfig(bootSiteConfig || SITE_DEFAULTS), // конфигуратор сайта (SSR/кэш → site_config)
   siteLoaded: false, // конфигурация получена с сервера
   soundSeen: null,   // счётчики «новых» заявок/отчётов для звука уведомления
@@ -398,7 +401,7 @@ function toggleUserMenu(force) {
   const open = force === undefined ? !pill.classList.contains("open") : !!force;
   pill.classList.toggle("open", open);
   btn.setAttribute("aria-expanded", open ? "true" : "false");
-  if (open) btn.focus({ preventScroll: true });
+  if (open) { closeNotif(); btn.focus({ preventScroll: true }); }
 }
 
 /* Капсула профиля: аватар-инициалы, ник и мини-бейдж должности */
@@ -442,6 +445,130 @@ function bindUserPill() {
   btn.addEventListener("click", e => { e.stopPropagation(); toggleUserMenu(); });
   document.addEventListener("click", e => { if (!e.target.closest("#userPill")) closeUserMenu(); });
   document.addEventListener("keydown", e => { if (e.key === "Escape") closeUserMenu(); });
+}
+
+/* ============================================================
+   Уведомления: колокольчик в шапке (слева от капсулы профиля)
+   ============================================================
+   Данные — таблица `notifications` (Supabase) через серверные
+   операции `notifications` (список + счётчик) и `notificationsRead`
+   («Прочитать все»). Загрузка: при открытии /ptd и при клике на
+   колокольчик. Бесконечного поллинга нет — только эти два события. */
+
+const notifHtml = n => `
+  <div class="notif-item${n.isRead ? "" : " unread"}">
+    <span class="notif-dot" aria-hidden="true"></span>
+    <div class="notif-body">
+      <div class="notif-text">${esc(n.message || "")}</div>
+      <div class="notif-time">${esc(n.createdAt ? fmt(n.createdAt) : "—")}</div>
+    </div>
+  </div>`;
+
+/* Счётчик на колокольчике: виден только при непрочитанных */
+function renderNotifBadge() {
+  const badge = document.getElementById("notifBadge");
+  const btn = document.getElementById("notifBtn");
+  const unread = Math.max(0, Number(S.notif.unread) || 0);
+  if (badge) {
+    badge.hidden = unread <= 0;
+    badge.textContent = unread > 99 ? "99+" : String(unread);
+  }
+  if (btn) btn.classList.toggle("has-unread", unread > 0);
+}
+
+/* Список уведомлений в выпадающем окне */
+function renderNotifList() {
+  const list = document.getElementById("notifList");
+  if (!list) return;
+  if (S.notif.error) { list.innerHTML = `<div class="notif-empty">${esc(S.notif.error)}</div>`; return; }
+  if (!S.notif.rows.length) {
+    list.innerHTML = S.notif.status === "loading"
+      ? `<div class="notif-empty">Загружаем уведомления…</div>`
+      : `<div class="notif-empty">Новых уведомлений пока нет</div>`;
+    return;
+  }
+  list.innerHTML = S.notif.rows.map(notifHtml).join("");
+}
+
+/* Загрузка уведомлений с сервера (silent — без скелетона при обновлении) */
+async function loadNotifications({ silent = false } = {}) {
+  if (!S.profile) return;
+  if (!silent) { S.notif.status = "loading"; S.notif.error = null; renderNotifList(); }
+  try {
+    const res = await dbCall({ op: "notifications", limit: 40 }, { timeout: 8000, retries: 1 });
+    S.notif.rows = Array.isArray(res?.notifications) ? res.notifications : [];
+    S.notif.unread = Math.max(0, Number(res?.unread) || 0);
+    S.notif.status = "ready";
+    S.notif.error = null;
+    S.notif.loadedAt = Date.now();
+  } catch (ex) {
+    S.notif.status = "error";
+    S.notif.error = ex?.code === "schema"
+      ? "Таблица notifications не создана — выполните supabase/schema.sql"
+      : (ex?.message || "Не удалось загрузить уведомления");
+  }
+  renderNotifBadge();
+  renderNotifList();
+}
+
+/* «Прочитать все»: обнуляет счётчик и выделение (Supabase → is_read = true) */
+async function readAllNotifications() {
+  const prevRows = S.notif.rows.map(r => ({ ...r }));
+  const prevUnread = S.notif.unread;
+  S.notif.rows = S.notif.rows.map(r => ({ ...r, isRead: true }));
+  S.notif.unread = 0;
+  renderNotifBadge();
+  renderNotifList();
+  try {
+    await dbCall({ op: "notificationsRead" }, { timeout: 10000, retries: 0 });
+  } catch (ex) {
+    S.notif.rows = prevRows; // откат при сбое сети/базы
+    S.notif.unread = prevUnread;
+    renderNotifBadge();
+    renderNotifList();
+    toast(authErrorRu(ex), "bad");
+  }
+}
+
+function closeNotif() {
+  S.notif.open = false;
+  const wrap = document.getElementById("notifWrap");
+  const btn = document.getElementById("notifBtn");
+  const menu = document.getElementById("notifMenu");
+  if (wrap) wrap.classList.remove("open");
+  if (btn) btn.setAttribute("aria-expanded", "false");
+  if (menu) menu.hidden = true;          // display:none — окно не участвует в раскладке шапки
+}
+
+async function toggleNotif(force) {
+  const wrap = document.getElementById("notifWrap");
+  const btn = document.getElementById("notifBtn");
+  const menu = document.getElementById("notifMenu");
+  const open = force === undefined ? !S.notif.open : !!force;
+  S.notif.open = open;
+  if (wrap) wrap.classList.toggle("open", open);
+  if (btn) btn.setAttribute("aria-expanded", open ? "true" : "false");
+  if (menu) menu.hidden = !open;         // открытие строго по клику (isOpen === true)
+  if (!open) return;
+  closeUserMenu();                                     // два поповера одновременно не открываем
+  renderNotifList();
+  await loadNotifications({ silent: !!S.notif.rows.length }); // свежие данные при каждом открытии
+}
+
+/* Обработчики: навешиваются один раз (клик, клик вне, Escape) */
+let notifBound = false;
+function bindNotifications() {
+  if (notifBound) return;
+  const btn = document.getElementById("notifBtn");
+  if (!btn) return;
+  notifBound = true;
+  btn.addEventListener("click", e => { e.stopPropagation(); toggleNotif(); });
+  const readAll = document.getElementById("notifReadAll");
+  if (readAll) readAll.addEventListener("click", e => { e.stopPropagation(); readAllNotifications(); });
+  document.addEventListener("click", e => { if (!e.target.closest("#notifWrap")) closeNotif(); });
+  document.addEventListener("keydown", e => { if (e.key === "Escape") closeNotif(); });
+  renderNotifBadge();
+  renderNotifList();
 }
 
 /* Применение дизайна с сервера: шапка + таблицы. Несохранённый черновик
@@ -783,6 +910,7 @@ async function guardSession(ex) {
 
 function doLogout() {
   closeUserMenu(); // меню профиля закрываем сразу
+  closeNotif();    // и выпадающий список уведомлений
   stopPolling(); // опрос сервера прежнего пользователя останавливаем
   // Серверная сессия хранится в подписанном токене: просим сервер удалить cookie
   fetch(apiBase() + "/api/auth/logout", { method: "POST", credentials: "include" }).catch(() => { });
@@ -797,6 +925,10 @@ function doLogout() {
   S.sessionReady = false;
   S.authFailures = 0;
   S.authGraceUntil = 0;
+  // Уведомления предыдущего пользователя не показываем следующему
+  S.notif = { rows: [], unread: 0, status: "idle", error: null, loadedAt: 0, open: false };
+  renderNotifBadge();
+  renderNotifList();
   S.view = "dash"; // экран входа живёт по адресу /ptd
   // Несохранённое превью конфигуратора не переносим на экран входа
   siteDraft = null;
@@ -862,6 +994,8 @@ function enterApp() {
     renderNav();
     renderView();
     refetchReports(); // загрузка отчётов под новые права (профиль уже известен)
+    // Уведомления (колокольчик): читаем один раз при открытии /ptd
+    loadNotifications();
     // Матрица прав из БД: после ответа уточняем набор вкладок и перерисовываем
     loadRbac().then(() => { renderNav(); safeRenderView(); });
     // Дизайн префиксов (бейджей должностей) — шапка профиля и таблицы
@@ -1855,13 +1989,26 @@ const skeletonRows = (cols = 4, rows = 4) => `
     </div>`).join("")}
   </div>`;
 
+/* Порядок строк таблицы «Состав и доступы»: строго по убыванию должности
+   Developer (99) → Curator (7) → Assist. Curator (6) → Commander (5) →
+   D.C. (4) → Instructor (3) → Officer (2) → Student (1).
+   Внутри одной должности — по алфавиту никнейма (А→Я).
+   Порядок пересчитывается на каждом рендере, поэтому после смены должности
+   через модалку таблица перестраивается мгновенно (без перезагрузки). */
+const staffRank = u => POSITIONS[positionOf(u)]?.level || 0;
+const sortStaffRows = list => list.slice().sort((a, b) => {
+  const la = staffRank(a), lb = staffRank(b);
+  if (la !== lb) return lb - la;                       // старшие должности — выше
+  return nickOf(a).localeCompare(nickOf(b), "ru", { sensitivity: "base" }); // внутри — по алфавиту
+});
+
 /* Разметка списка сотрудников — общая для рендера вью и фоновых обновлений.
    Колонки строго: «Сотрудник» (один основной ник), «Логин», «Должность» (бейдж).
    В «Действиях» — только ✏️ (ник / пароль / должность в одном окне) и удаление. */
 function usersTableHtml() {
   if (!S.usersLoaded) return skeletonRows(4, 4);
   if (!S.users.length) return `<div class="empty">Сотрудников пока нет — создайте первый аккаунт 👤</div>`;
-  const rows = S.users.map(u => {
+  const rows = sortStaffRows(S.users).map(u => {
     const canEdit = canManagePos(u);
     const editsOrder = !!u.pending; // оптимистичная строка «в процессе»
     return `<tr class="${editsOrder ? "row-pending" : ""}" data-uid="${esc(u.id)}">
@@ -3829,6 +3976,7 @@ if (typeof document !== "undefined" && typeof document.addEventListener === "fun
 initSparkles();
 initAuth();
 bindUserPill(); // капсула профиля в шапке: клик, клик вне, Escape
+bindNotifications(); // колокольчик уведомлений: клик, «Прочитать все», клик вне, Escape
 // Мобильная навигация: бургер и закрытие по клику на затемнение
 document.getElementById("btnBurger").onclick = toggleMobileNav;
 document.getElementById("drawerOverlay").onclick = closeMobileNav;
