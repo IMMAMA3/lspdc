@@ -1,0 +1,237 @@
+/**
+ * ============================================================
+ *  LSPD Center — конфигуратор сайта (Dev Settings)
+ * ============================================================
+ *  Единый JSON-объект в PostgreSQL: public.app_settings
+ *  (key = site_config). Правит ТОЛЬКО Developer на вкладке
+ *  «Конфигуратор сайта» (/ptd → «Конфигуратор сайта»).
+ *
+ *  Читают настройки все страницы:
+ *    • op=siteConfigGet   — публичный ответ (тема при загрузке);
+ *    • op=sync            — вместе со снимком кабинета;
+ *    • op=academyFormGet  — главная страница получает тему
+ *                           одним запросом вместе с формами.
+ *
+ *  Любое поле нормализуется на сервере: мусор (неизвестный цвет,
+ *  чужая ссылка, слишком длинный текст) не попадёт в базу и не
+ *  сломает вёрстку. Если записи ещё нет — возвращаются безопасные
+ *  значения по умолчанию.
+ * ============================================================
+ */
+
+/** Ключ настройки в app_settings. */
+export const SITE_CONFIG_KEY = "site_config";
+
+export type SiteBgStyle = "graphite" | "grid" | "dots" | "glow";
+export type SiteParticles = "off" | "snow" | "dust";
+export type SiteMotion = "strict" | "default" | "glass";
+export type SiteTickerColor = "blue" | "yellow" | "red";
+
+/** Полная конфигурация портала. */
+export interface SiteConfig {
+  /** 1. Глобальная цветовая тема (Accent Theme Engine). */
+  theme: { accent: string; preset: string };
+  /** 2. Фон и текстура экрана. */
+  background: { style: SiteBgStyle };
+  /** 3. Атмосферные частицы. */
+  particles: SiteParticles;
+  /** 4. Бегущая строка объявлений. */
+  ticker: { enabled: boolean; color: SiteTickerColor; text: string };
+  /** 5. Режим ЧС / боевой тревоги. */
+  lockdown: boolean;
+  /** 6. Интенсивность анимаций. */
+  motion: SiteMotion;
+  /** 7. Шапка и логотип. */
+  brand: { logo: string; subtitle: string; terminal: string };
+  /** 8. Звуки интерфейса (Web Audio API, без mp3). */
+  sounds: { enabled: boolean; click: boolean; notify: boolean; login: boolean };
+  /** 9. Виджет «Информация о сервере и руководстве». */
+  serverInfo: {
+    enabled: boolean;
+    ip: string;
+    sheriff: string;
+    curator: string;
+    commander: string;
+    forum: string;
+    discord: string;
+  };
+  /** 10. Технические работы. */
+  maintenance: { enabled: boolean; reason: string; until: string; allowCurator: boolean };
+}
+
+/** Готовые пресеты акцентного цвета (порядок = порядок в панели). */
+export const SITE_ACCENTS: Array<{ key: string; label: string; color: string }> = [
+  { key: "lspd", label: "Классический LSPD Blue", color: "#3B82F6" },
+  { key: "emerald", label: "Тактический Изумруд", color: "#10B981" },
+  { key: "violet", label: "Кибер-Фиолет", color: "#8B5CF6" },
+  { key: "amber", label: "Янтарь / Золото Штаба", color: "#F59E0B" },
+  { key: "red", label: "Красный Код (SWAT / Alert)", color: "#EF4444" },
+];
+
+/** Допустимые значения перечислений. */
+export const SITE_BACKGROUNDS: SiteBgStyle[] = ["graphite", "grid", "dots", "glow"];
+export const SITE_PARTICLES: SiteParticles[] = ["off", "snow", "dust"];
+export const SITE_MOTIONS: SiteMotion[] = ["strict", "default", "glass"];
+export const SITE_TICKER_COLORS: SiteTickerColor[] = ["blue", "yellow", "red"];
+
+/** Ограничения длины — совпадают с maxlength в панели. */
+export const SITE_LIMITS = {
+  ticker: 240,
+  brandLogo: 40,
+  brandSubtitle: 60,
+  brandTerminal: 32,
+  serverField: 48,
+  link: 240,
+  maintenanceReason: 240,
+};
+
+/** Безопасные значения по умолчанию (используются, если строки в БД ещё нет). */
+export const DEFAULT_SITE_CONFIG: SiteConfig = {
+  theme: { accent: "#3B82F6", preset: "lspd" },
+  background: { style: "graphite" },
+  particles: "off",
+  ticker: { enabled: false, color: "blue", text: "" },
+  lockdown: false,
+  motion: "default",
+  brand: {
+    logo: "LSPD Center",
+    subtitle: "Evolve RP · Saint-Louis",
+    terminal: "LSPD OS",
+  },
+  sounds: { enabled: false, click: true, notify: true, login: true },
+  serverInfo: {
+    enabled: false,
+    ip: "",
+    sheriff: "",
+    curator: "",
+    commander: "",
+    forum: "",
+    discord: "",
+  },
+  maintenance: { enabled: false, reason: "", until: "", allowCurator: true },
+};
+
+const HEX_RE = /^#[0-9A-Fa-f]{6}$/;
+
+const recordOf = (value: unknown): Record<string, any> =>
+  value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, any>) : {};
+
+const hexOf = (value: unknown, fallback: string): string => {
+  const text = String(value ?? "").trim().toUpperCase();
+  return HEX_RE.test(text) ? text : fallback;
+};
+
+const boolOf = (value: unknown, fallback: boolean): boolean => {
+  if (value === undefined || value === null) return fallback;
+  return value === true || value === "true" || value === 1 || value === "1";
+};
+
+const textOf = (value: unknown, fallback: string, max: number): string => {
+  const text = String(value ?? "").replace(/\s+/g, " ").trim();
+  return text ? text.slice(0, max) : fallback;
+};
+
+const oneOf = <T extends string>(value: unknown, list: readonly T[], fallback: T): T => {
+  const text = String(value ?? "") as T;
+  return list.includes(text) ? text : fallback;
+};
+
+/** Ссылка: пусто / http(s) / «discord.gg/…» → безопасный абсолютный URL. */
+const linkOf = (value: unknown): string => {
+  let text = String(value ?? "").trim().slice(0, SITE_LIMITS.link);
+  if (!text) return "";
+  if (!/^https?:\/\//i.test(text)) text = "https://" + text;
+  try {
+    const url = new URL(text);
+    if (url.protocol !== "http:" && url.protocol !== "https:") return "";
+    return url.toString().slice(0, SITE_LIMITS.link);
+  } catch {
+    return "";
+  }
+};
+
+/** Дата ISO: некорректная строка → пусто (таймер не показывается). */
+const isoOf = (value: unknown): string => {
+  const raw = String(value ?? "").trim();
+  if (!raw) return "";
+  const ms = Date.parse(raw);
+  return Number.isFinite(ms) ? new Date(ms).toISOString() : "";
+};
+
+const accentKeyOf = (color: string): string =>
+  SITE_ACCENTS.find((preset) => preset.color.toUpperCase() === color.toUpperCase())?.key || "custom";
+
+/**
+ * Приводит любые данные к строгому виду. Пресет акцента считается
+ * валидным только тогда, когда цвет совпадает с его палитрой —
+ * поэтому «свой HEX» никогда не превращается в чужой пресет.
+ */
+export function normalizeSiteConfig(raw: unknown): SiteConfig {
+  const src = recordOf(raw);
+  const theme = recordOf(src.theme);
+  const background = recordOf(src.background);
+  const ticker = recordOf(src.ticker);
+  const brand = recordOf(src.brand);
+  const sounds = recordOf(src.sounds);
+  const serverInfo = recordOf(src.serverInfo);
+  const maintenance = recordOf(src.maintenance);
+
+  const presetByKey = SITE_ACCENTS.find((preset) => preset.key === String(theme.preset || ""));
+  const hadAccent = HEX_RE.test(String(theme.accent ?? "").trim().toUpperCase());
+  const accent = hexOf(theme.accent, presetByKey?.color || DEFAULT_SITE_CONFIG.theme.accent);
+  const preset = hadAccent || !presetByKey ? accentKeyOf(accent) : presetByKey.key;
+
+  return {
+    theme: { accent, preset },
+    background: { style: oneOf<SiteBgStyle>(background.style, SITE_BACKGROUNDS, "graphite") },
+    particles: oneOf<SiteParticles>(src.particles, SITE_PARTICLES, "off"),
+    ticker: {
+      enabled: boolOf(ticker.enabled, false),
+      color: oneOf<SiteTickerColor>(ticker.color, SITE_TICKER_COLORS, "blue"),
+      text: textOf(ticker.text, "", SITE_LIMITS.ticker),
+    },
+    lockdown: boolOf(src.lockdown, false),
+    motion: oneOf<SiteMotion>(src.motion, SITE_MOTIONS, "default"),
+    brand: {
+      logo: textOf(brand.logo, DEFAULT_SITE_CONFIG.brand.logo, SITE_LIMITS.brandLogo),
+      subtitle: textOf(brand.subtitle, DEFAULT_SITE_CONFIG.brand.subtitle, SITE_LIMITS.brandSubtitle),
+      terminal: textOf(brand.terminal, DEFAULT_SITE_CONFIG.brand.terminal, SITE_LIMITS.brandTerminal),
+    },
+    sounds: {
+      enabled: boolOf(sounds.enabled, DEFAULT_SITE_CONFIG.sounds.enabled),
+      click: boolOf(sounds.click, DEFAULT_SITE_CONFIG.sounds.click),
+      notify: boolOf(sounds.notify, DEFAULT_SITE_CONFIG.sounds.notify),
+      login: boolOf(sounds.login, DEFAULT_SITE_CONFIG.sounds.login),
+    },
+    serverInfo: {
+      enabled: boolOf(serverInfo.enabled, DEFAULT_SITE_CONFIG.serverInfo.enabled),
+      ip: textOf(serverInfo.ip, "", SITE_LIMITS.serverField),
+      sheriff: textOf(serverInfo.sheriff, "", SITE_LIMITS.serverField),
+      curator: textOf(serverInfo.curator, "", SITE_LIMITS.serverField),
+      commander: textOf(serverInfo.commander, "", SITE_LIMITS.serverField),
+      forum: linkOf(serverInfo.forum),
+      discord: linkOf(serverInfo.discord),
+    },
+    maintenance: {
+      enabled: boolOf(maintenance.enabled, false),
+      reason: textOf(maintenance.reason, "", SITE_LIMITS.maintenanceReason),
+      until: isoOf(maintenance.until),
+      allowCurator: boolOf(maintenance.allowCurator, DEFAULT_SITE_CONFIG.maintenance.allowCurator),
+    },
+  };
+}
+
+/** Дефолтная конфигурация (если строки в БД ещё нет). */
+export const defaultSiteConfig = (): SiteConfig => normalizeSiteConfig(null);
+
+/** Пресеты для клиента (панель и тема). */
+export const siteAccentPresets = (): Array<{ key: string; label: string; color: string }> =>
+  SITE_ACCENTS.map((preset) => ({ ...preset }));
+
+/** Разрешён ли вход в кабинет при включённых тех. работах. */
+export function maintenanceAllowed(position: string, config: SiteConfig): boolean {
+  if (!config.maintenance.enabled) return true;
+  if (position === "developer") return true;
+  if (config.maintenance.allowCurator && position === "curator") return true;
+  return false;
+}

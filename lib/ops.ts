@@ -28,6 +28,7 @@ import {
 } from "./rbac";
 import { applicationCode, hashPassword, isUuid, readSessionToken, sha256Hex, signSession, verifyPassword } from "./security";
 import { normalizePrefixes, PREFIX_SETTING_KEY } from "./prefixDesign";
+import { normalizeSiteConfig, SITE_CONFIG_KEY } from "./siteConfig";
 import {
   deleteReport,
   deleteUser,
@@ -556,7 +557,7 @@ export const opSync: OpFn = async (se) => {
   const blocked = needProfile(se);
   if (blocked) return blocked;
 
-  const [users, balances, history, reports, form, payouts, integrations, prefixes] = await Promise.all([
+  const [users, balances, history, reports, form, payouts, integrations, prefixes, site] = await Promise.all([
     selectUsers().then((rows) => rows.map(publicUser)).catch(() => []),
     selectBalances().then((rows) => rows.map(balanceView)).catch(() => []),
     selectHistory(200).then((rows) => rows.map(historyView)).catch(() => []),
@@ -568,6 +569,8 @@ export const opSync: OpFn = async (se) => {
     getSetting<any>("integrations").catch(() => null),
     // Дизайн префиксов (бейджей) должностей: нужен шапке профиля и таблицам
     getSetting<any>(PREFIX_SETTING_KEY).catch(() => null),
+    // Конфигуратор сайта: тема, фон, тикер, режим ЧС и тех. работы
+    getSetting<any>(SITE_CONFIG_KEY).catch(() => null),
   ]);
 
   const manageMoney = legacyPerm(se.profile, "manage_balance");
@@ -581,6 +584,8 @@ export const opSync: OpFn = async (se) => {
     payouts: payouts || { values: {} },
     integrations: integrations || {},
     prefixes: normalizePrefixes(prefixes),
+    // Конфигуратор сайта: применяется сразу, без отдельных запросов
+    siteConfig: normalizeSiteConfig(site),
   };
 
   if (canPerm(se.profile, "can_view_academy_apps", se.matrix)) {
@@ -823,6 +828,32 @@ export const opPrefixesSave: OpFn = async (se, body) => {
   return ok({ prefixes });
 };
 
+/* --------------------- Конфигуратор сайта --------------------- */
+
+/**
+ * Публичное чтение конфигурации сайта: тема, фон, частицы, тикер,
+ * режим ЧС, шапка, звуки, виджет сервера и тех. работы.
+ * Используется при загрузке страниц — без входа и лишних запросов.
+ */
+export const opSiteConfigGet: OpFn = async () => {
+  const raw = await getSetting<any>(SITE_CONFIG_KEY).catch(() => null);
+  return ok({ config: normalizeSiteConfig(raw) });
+};
+
+/**
+ * Сохранение конфигурации — только Developer.
+ * body.reset === true записывает безопасные значения по умолчанию
+ * («Сбросить всё к стандарту»).
+ */
+export const opSiteConfigSave: OpFn = async (se, body) => {
+  const blocked = needProfile(se);
+  if (blocked) return blocked;
+  if (!isDev(se.profile)) return deny("Настраивать конфигуратор сайта может только Developer.");
+  const config = normalizeSiteConfig(body?.reset === true ? null : body?.config);
+  await putSetting(SITE_CONFIG_KEY, config);
+  return ok({ config });
+};
+
 /** Идемпотентная миграция: приводит роли к 7 должностям PTD + Developer. */
 export const opMigrateRbac: OpFn = async (se) => {
   const blocked = needProfile(se);
@@ -860,15 +891,20 @@ export const APPLY_RATE_MS = 10 * 60 * 1000;
 
 export const opAcademyCaptcha: OpFn = async () => ok(await captchaQuestion());
 
-/** Публичное чтение форм (главная страница). */
+/**
+ * Публичное чтение форм (главная страница). Вместе с формами отдаём
+ * конфигурацию сайта — тема, тикер, тех. работы и виджет сервера
+ * приходят одним запросом, без дополнительных циклов.
+ */
 export const opAcademyFormGet: OpFn = async (_se, body) => {
+  const site = normalizeSiteConfig(await getSetting<any>(SITE_CONFIG_KEY).catch(() => null));
   const only = kindOf(body?.kind);
   if (only) {
     const form = await loadForm(only.key);
-    return ok({ form, forms: { [only.key]: form } });
+    return ok({ form, forms: { [only.key]: form }, site });
   }
   const forms = await loadForms();
-  return ok({ forms, form: forms[APP_KINDS.academy.key] });
+  return ok({ forms, form: forms[APP_KINDS.academy.key], site });
 };
 
 /** Сохранение формы направления (конструктор в /ptd). */
@@ -1094,6 +1130,9 @@ export const OPS: Record<string, OpFn> = {
   // дизайн префиксов (бейджей) должностей
   prefixesGet: opPrefixesGet,
   prefixesSave: opPrefixesSave,
+  // конфигуратор сайта (тема, фон, тикер, режим ЧС, тех. работы)
+  siteConfigGet: opSiteConfigGet,
+  siteConfigSave: opSiteConfigSave,
   // публичные заявления
   academyCaptcha: opAcademyCaptcha,
   academyApply: opAcademyApply,
@@ -1116,4 +1155,5 @@ export const PUBLIC_OPS = new Set<string>([
   "academyApply",
   "academyStatus",
   "academyFormGet",
+  "siteConfigGet",
 ]);
