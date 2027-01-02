@@ -2714,7 +2714,7 @@ function viewUsers() {
   <div class="page-head"><h2 class="grad-text">👥 Состав и доступы</h2>
     ${posBadge(S.profile)}
   </div>
-  <div class="grid grid-2" style="align-items:start">
+  <div class="grid users-layout" style="align-items:start">
     ${canCreate ? `<form class="glass card glow-card" id="userForm" style="display:grid;gap:14px" autocomplete="off">
       <b>Создать аккаунт</b>
       <label class="field"><span>Игровой никнейм</span><input id="uNick" placeholder="Ivan_Petrov" maxlength="41" required></label>
@@ -2766,10 +2766,13 @@ function usersTableHtml() {
     const editsOrder = !!u.pending; // оптимистичная строка «в процессе»
     return `<tr class="${editsOrder ? "row-pending" : ""}" data-uid="${esc(u.id)}">
       <td data-l="Сотрудник">
-        <div class="cell-nick-row"><b class="cp-nick">${esc(nickOf(u))}</b>${activityBadge(u)}</div>
-        <div class="cp-rank">${posBadge(u)}</div>
+        <div class="staff-id">
+          <b class="cp-nick">${esc(nickOf(u))}</b>
+          <span class="staff-rank">${posBadge(u)}</span>
+          ${activityBadge(u)}
+        </div>
       </td>
-      <td data-l="Логин"><code class="login-code">${esc(loginOf(u))}</code></td>
+      <td data-l="Логин"><span class="staff-login">${esc(loginOf(u))}</span></td>
       <td><div class="tbl-actions">
         ${canEdit ? `<button class="tbl-act" data-staff-edit="${esc(u.id)}" title="Изменить ник, логин, пароль и должность" aria-label="Изменить сотрудника">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8"
@@ -2782,11 +2785,14 @@ function usersTableHtml() {
       </div></td>
     </tr>`;
   }).join("");
-  return `<table>
-      <thead><tr><th>Сотрудник</th><th>Логин</th><th>Действия</th></tr></thead>
+  return `<table class="staff-table">
+      <thead><tr><th>Сотрудник</th><th>Логин</th><th class="th-act">Действия</th></tr></thead>
       <tbody>${rows}</tbody>
     </table>
-    <div class="hint" style="padding:12px 14px;border-top:1px solid var(--stroke)">Права определяет матрица «Права должностей». Назначать можно только должности ниже своей: Curator управляет всеми до Assist. Curator, Developer — любыми. Ник, пароль и должность меняются в одном окне (✏️). Ник и логин хранятся в постоянной БД и не меняются при смене должности.</div>`;
+    <details class="staff-hint">
+      <summary>Как работают права и редактирование</summary>
+      <div class="hint">Права определяет матрица «Права должностей». Назначать можно только должности ниже своей: Curator управляет всеми до Assist. Curator, Developer — любыми. Ник, логин, пароль и должность меняются в одном окне (✏️).</div>
+    </details>`;
 }
 
 function bindUsers() {
