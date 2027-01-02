@@ -366,14 +366,14 @@ html{scroll-padding-top:120px}
    под цвет должности и зелёная точка онлайна. Без text-shadow — чёткие буквы. */
 .user-avatar{
   position:relative;width:34px;height:34px;flex:0 0 34px;
-  border-radius:8px;display:grid;place-items:center;
-  font:700 11.5px/1 "Segoe UI",sans-serif;letter-spacing:.4px;
-  color:var(--ua-ink,#E2E8F0);
-  background:linear-gradient(150deg,#181C26 0%,#1F2534 55%,#2A3243 100%);
+  border-radius:9px;display:grid;place-items:center;
+  color:var(--ua-ink,#CBD5E1);
+  background:linear-gradient(150deg,rgba(34,39,52,.92),rgba(18,21,28,.96));
   box-shadow:
-    inset 0 1px 0 rgba(255,255,255,.12),
+    inset 0 1px 0 rgba(255,255,255,.08),
     0 0 0 1px var(--ua-from,#3B82F6);
 }
+.user-avatar svg{width:17px;height:17px}
 .user-avatar::after{
   content:"";position:absolute;right:-2px;bottom:-2px;width:9px;height:9px;border-radius:50%;
   background:var(--ok);border:2px solid #12151C;
@@ -420,14 +420,7 @@ html{scroll-padding-top:120px}
 .user-pill.preview .user-pill-btn{cursor:default}
 .user-pill.preview .user-pill-chev{display:none}
 /* ---------- Мини-профиль «ник + префикс» в таблицах ---------- */
-.cell-profile{display:flex;align-items:center;gap:12px;min-width:0}
-.cp-avatar{
-  width:32px;height:32px;flex:0 0 32px;border-radius:8px;
-  display:grid;place-items:center;
-  background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.1);
-  font:700 11px/1 "Segoe UI",sans-serif;letter-spacing:.4px;color:#CBD5E1;
-}
-.cp-text{display:grid;gap:6px;min-width:0}
+.cell-profile{display:flex;flex-direction:column;align-items:flex-start;gap:6px;min-width:0}
 .cp-nick{
   font:600 14px/1 "Segoe UI",sans-serif;color:#E2E8F0;letter-spacing:.1px;
   overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
@@ -436,10 +429,7 @@ html{scroll-padding-top:120px}
 .cp-rank .chip{padding:1px 8px;font-size:11px;line-height:1.5;gap:4px;border-radius:6px;max-width:100%}
 .cp-rank .chip .pfx-ico{width:11px;height:11px}
 .cp-rank .pfx-text{max-width:168px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-@media(max-width:520px){
-  .cell-profile{gap:9px}
-  .cp-nick{font-size:13px}
-}
+@media(max-width:520px){ .cp-nick{font-size:13px} }
 
 /* ---------- Мета-строка модалки: номер · автор · дата · статус ---------- */
 .modal-sub.modal-meta{
@@ -1039,7 +1029,11 @@ table.matrix th .sub{display:block;font-size:10.5px;color:var(--muted);text-tran
     inset 0 1px 0 rgba(255,255,255,.12),
     0 0 0 1px var(--rc-from,#3B82F6)
 }
-.roster-avatar.sm{width:30px;height:30px;flex:0 0 30px;border-radius:9px;font-size:10.5px}
+.roster-avatar.sm{width:30px;height:30px;flex:0 0 30px;border-radius:9px}
+/* Тактический жетон: щит в цвет роли на тёмном градиенте */
+.roster-avatar{color:var(--rc-ink,#CBD5E1)}
+.roster-avatar svg{width:19px;height:19px}
+.roster-avatar.sm svg{width:15px;height:15px}
 .roster-id{display:grid;gap:3px;min-width:0}
 .roster-nick{
   font-size:14.5px;font-weight:700;letter-spacing:.2px;color:var(--ink);
