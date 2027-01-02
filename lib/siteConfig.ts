@@ -44,7 +44,7 @@ export interface SiteConfig {
   /** 7. Шапка и логотип. */
   brand: { logo: string; subtitle: string; terminal: string };
   /** 8. Звуки интерфейса (Web Audio API, без mp3). */
-  sounds: { enabled: boolean; click: boolean; notify: boolean; login: boolean };
+  sounds: { enabled: boolean; click: boolean; notify: boolean; login: boolean; volume?: number };
   /** 9. Виджет «Информация о сервере и руководстве». */
   serverInfo: {
     enabled: boolean;
@@ -57,6 +57,21 @@ export interface SiteConfig {
   };
   /** 10. Технические работы. */
   maintenance: { enabled: boolean; reason: string; until: string; allowCurator: boolean };
+  /** 11–17. Дизайн и геометрия (расширение). */
+  geometry?: { secondary: string; radius: number; borderIntensity: number; density: string; fontScale: number; navbar: string };
+  /** 18–23. Интерактив и фишки. */
+  interactive?: { cursorSpotlight: boolean; scanlines: boolean; easterEgg: boolean };
+  countdown?: { title: string; until: string };
+  poll?: { question: string; options: string[] };
+  /** 24–29. Главная страница и приём заявок. */
+  recruit?: { academyOpen: boolean; contractOpen: boolean; minLvlAcademy: number; minLvlContract: number; cooldownMin: number };
+  social?: { url: string; label: string };
+  /** 30–35. Отдел PTD, выплаты и защита. */
+  staff?: { mvp: string };
+  payout?: { baseExam: number; multiplier: number; strictProof: boolean };
+  notify?: { pushToasts: boolean };
+  security?: { watermark: boolean };
+  config?: { version: number };
 }
 
 /** Готовые пресеты акцентного цвета (порядок = порядок в панели). */
@@ -98,7 +113,7 @@ export const DEFAULT_SITE_CONFIG: SiteConfig = {
     subtitle: "Evolve RP · Saint-Louis",
     terminal: "LSPD OS",
   },
-  sounds: { enabled: false, click: true, notify: true, login: true },
+  sounds: { enabled: false, click: true, notify: true, login: true, volume: 65 },
   serverInfo: {
     enabled: false,
     ip: "",
@@ -166,6 +181,28 @@ const accentKeyOf = (color: string): string =>
  * валидным только тогда, когда цвет совпадает с его палитрой —
  * поэтому «свой HEX» никогда не превращается в чужой пресет.
  */
+const numOf = (value: unknown, fallback: number, min: number, max: number): number => {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.min(max, Math.max(min, Math.round(num)));
+};
+const densityOf = (value: unknown, fallback: string): string =>
+  ["compact", "normal"].includes(String(value ?? "")) ? String(value) : fallback;
+const scaleOf = (value: unknown, fallback: number): number => {
+  const num = Number(value);
+  return [90, 100, 110].includes(num) ? num : fallback;
+};
+const navbarOf = (value: unknown, fallback: string): string =>
+  ["sticky", "floating"].includes(String(value ?? "")) ? String(value) : fallback;
+const multiOf = (value: unknown, fallback: number): number => {
+  const num = Number(value);
+  return [1, 1.5, 2].includes(num) ? num : fallback;
+};
+const optionsOf = (value: unknown, max: number, len: number): string[] => {
+  const list = Array.isArray(value) ? value : [];
+  return list.slice(0, max).map((item) => String(item ?? "").replace(/\s+/g, " ").trim().slice(0, len));
+};
+
 export function normalizeSiteConfig(raw: unknown): SiteConfig {
   const src = recordOf(raw);
   const theme = recordOf(src.theme);
@@ -175,6 +212,17 @@ export function normalizeSiteConfig(raw: unknown): SiteConfig {
   const sounds = recordOf(src.sounds);
   const serverInfo = recordOf(src.serverInfo);
   const maintenance = recordOf(src.maintenance);
+  const geometry = recordOf(src.geometry);
+  const interactive = recordOf(src.interactive);
+  const countdown = recordOf(src.countdown);
+  const poll = recordOf(src.poll);
+  const recruit = recordOf(src.recruit);
+  const social = recordOf(src.social);
+  const staff = recordOf(src.staff);
+  const payout = recordOf(src.payout);
+  const notify = recordOf(src.notify);
+  const security = recordOf(src.security);
+  const config = recordOf(src.config);
 
   const presetByKey = SITE_ACCENTS.find((preset) => preset.key === String(theme.preset || ""));
   const hadAccent = HEX_RE.test(String(theme.accent ?? "").trim().toUpperCase());
@@ -202,6 +250,7 @@ export function normalizeSiteConfig(raw: unknown): SiteConfig {
       click: boolOf(sounds.click, DEFAULT_SITE_CONFIG.sounds.click),
       notify: boolOf(sounds.notify, DEFAULT_SITE_CONFIG.sounds.notify),
       login: boolOf(sounds.login, DEFAULT_SITE_CONFIG.sounds.login),
+      volume: numOf(sounds.volume, 65, 10, 100),
     },
     serverInfo: {
       enabled: boolOf(serverInfo.enabled, DEFAULT_SITE_CONFIG.serverInfo.enabled),
@@ -218,6 +267,48 @@ export function normalizeSiteConfig(raw: unknown): SiteConfig {
       until: isoOf(maintenance.until),
       allowCurator: boolOf(maintenance.allowCurator, DEFAULT_SITE_CONFIG.maintenance.allowCurator),
     },
+    /* ---- 11–35. Расширенные настройки (Dev Settings) ---- */
+    geometry: {
+      secondary: hexOf(geometry.secondary, "#8B5CF6"),
+      radius: numOf(geometry.radius, 12, 4, 20),
+      borderIntensity: numOf(geometry.borderIntensity, 10, 5, 30),
+      density: densityOf(geometry.density, "normal"),
+      fontScale: scaleOf(geometry.fontScale, 100),
+      navbar: navbarOf(geometry.navbar, "sticky"),
+    },
+    interactive: {
+      cursorSpotlight: boolOf(interactive.cursorSpotlight, false),
+      scanlines: boolOf(interactive.scanlines, false),
+      easterEgg: boolOf(interactive.easterEgg, true),
+    },
+    countdown: {
+      title: textOf(countdown.title, "", 80),
+      until: isoOf(countdown.until),
+    },
+    poll: {
+      question: textOf(poll.question, "", 120),
+      options: optionsOf(poll.options, 3, 48),
+    },
+    recruit: {
+      academyOpen: boolOf(recruit.academyOpen, true),
+      contractOpen: boolOf(recruit.contractOpen, true),
+      minLvlAcademy: numOf(recruit.minLvlAcademy, 1, 1, 99),
+      minLvlContract: numOf(recruit.minLvlContract, 1, 1, 99),
+      cooldownMin: numOf(recruit.cooldownMin, 15, 0, 1440),
+    },
+    social: {
+      url: linkOf(social.url),
+      label: textOf(social.label, "", 32),
+    },
+    staff: { mvp: textOf(staff.mvp, "", SITE_LIMITS.serverField) },
+    payout: {
+      baseExam: numOf(payout.baseExam, 0, 0, 1_000_000),
+      multiplier: multiOf(payout.multiplier, 1),
+      strictProof: boolOf(payout.strictProof, false),
+    },
+    notify: { pushToasts: boolOf(notify.pushToasts, true) },
+    security: { watermark: boolOf(security.watermark, false) },
+    config: { version: numOf(config.version, 1, 0, 1_000_000) },
   };
 }
 
