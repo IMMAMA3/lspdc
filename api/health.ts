@@ -12,7 +12,7 @@ export const revalidate = 0;
 import { createApiHandler } from "../lib/http";
 import { getSupabase, isSupabaseConfigured, supabaseDiagnostics } from "../lib/supabaseServer";
 
-const TABLES = ["users", "role_permissions", "reports", "applications", "app_settings", "balances", "history"];
+const TABLES = ["users", "role_permissions", "reports", "applications", "app_settings", "balances", "history", "notifications"];
 
 /** Колонки, без которых API не сможет работать (проверка актуальности схемы). */
 const COLUMNS: Array<[string, string]> = [
@@ -24,6 +24,7 @@ const COLUMNS: Array<[string, string]> = [
   ["reports", "reviewed_at"],
   ["reports", "payout"],
   ["users", "legacy_permissions"],
+  ["notifications", "is_read"],
 ];
 
 export default createApiHandler(async () => {
