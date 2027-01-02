@@ -289,10 +289,17 @@ async function deleteRecord(which, id, appKind = "") {
   if (typeof confirm === "function" && !confirm("Удалить запись навсегда из базы?")) return;
   try {
     await dbCall({ op: "delete", col: which, id, kind: appKind }, { timeout: 10000, retries: 0 });
-    if (which === "reports") S.reports = (S.reports || []).filter(r => r.id !== id);
-    else S.academy = (S.academy || []).filter(a => a.id !== id);
+    if (which === "reports") {
+      S.reports = (S.reports || []).filter(r => r.id !== id);
+      S.soundSeen = null;                       // пересчёт «новых» для звука
+    } else {
+      S.academy = (S.academy || []).filter(a => a.id !== id);
+      S.academyLoaded = true;
+    }
     closeModal();
-    if (S.view === "reports" || S.view === "academy") renderView();
+    try { renderNav(); } catch (error) { console.error("[delete] renderNav:", error); }
+    renderView();                               // табы, бейджи и счётчики считаются заново
+    if (which === "reports") refetchReports();  // фоновое уточнение списка отчётов
     toast(which === "reports" ? "Отчёт удалён из базы" : "Заявка удалена из базы", "ok");
   } catch (ex) {
     toast(authErrorRu(ex), "bad");
