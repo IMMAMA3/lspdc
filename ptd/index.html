@@ -4,6 +4,18 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>LSPD Center · PTD — Evolve RP</title>
+  <!-- Zero-Flash: конфиг применяется из SSR/localStorage ДО первой отрисовки -->
+  <style>
+    html[data-site-boot]{background:#111318}
+    html[data-site-boot] body{visibility:hidden}
+    html[data-site-boot]::before{
+      content:"LSPD OS // SYNC";position:fixed;inset:0;z-index:9999;display:grid;place-items:center;
+      background:radial-gradient(900px 520px at 50% -10%,rgba(59,130,246,.18),transparent 62%),#111318;
+      color:#8B93A7;font:700 11px/1 Consolas,monospace;letter-spacing:2.6px
+    }
+    html[data-site-boot="hydrating"]{background:var(--bg,#111318)}
+  </style>
+  <script src="../site-bootstrap.js"></script>
   <link rel="stylesheet" href="../styles.css">
 </head>
 <body>
@@ -22,7 +34,7 @@
     <div class="auth-center">
       <div class="brand-row">
         <div class="badge-lspd">LSPD</div>
-        <div class="brand-text">Center <em>· Evolve RP</em></div>
+        <div class="brand-text"><span id="authBrandLogo">Center</span> <em id="authBrandSub">· Evolve RP</em></div>
       </div>
       <div class="glass card auth-card pop-in">
         <h1 class="grad-text">Вход в систему</h1>
@@ -53,8 +65,11 @@
     <header class="topbar glass">
       <a class="brand-row brand-link" href="../" title="На главную страницу LSPD Center">
         <div class="badge-lspd small">LSPD</div>
-        <div class="brand-text">Center</div>
+        <div class="brand-text"><span id="brandLogo">Center</span> <em id="brandSub">· Evolve RP</em></div>
       </a>
+
+      <!-- Статус-индикатор портала: в режиме ЧС — пульсирующий CODE RED -->
+      <span class="os-status" id="osStatus" hidden></span>
 
       <!-- Навигация: 5 групп в одну строку (рендерит app.js → renderNav) -->
       <nav class="nav-main" id="navTabs" aria-label="Разделы LSPD OS"></nav>
@@ -104,6 +119,9 @@
         </svg>
       </button>
     </header>
+
+    <!-- Бегущая строка объявлений департамента (включается в «Конфигураторе сайта») -->
+    <div id="siteTicker" class="site-ticker" hidden></div>
 
     <!-- Мобильная навигация (выдвижная панель, только на узких экранах) -->
     <div id="drawerOverlay" class="drawer-overlay"></div>
