@@ -1690,7 +1690,7 @@ function navGroups() {
           ? { id: "users", label: "Состав и доступы", icon: "users" } : null,
         canViewSecurity()
           ? { id: "security", label: "Безопасность и входы", icon: "rbac" } : null,
-        {canUseTrainer() ? { id: "trainer", label: "Тренажёр экзамена", icon: "cap" } : null,
+        canUseTrainer() ? { id: "trainer", label: "Тренажёр экзамена", icon: "cap" } : null,
         canManageFeedback() ? { id: "feedback", label: "Обращения", icon: "eye" } : null,
         isDev() || can("can_manage_permissions") ? { id: "rbac", label: "Права должностей", icon: "rbac" } : null,
         isDev() || can("can_manage_site_config") ? { id: "prefixes", label: "Дизайн префиксов", icon: "palette" } : null,
