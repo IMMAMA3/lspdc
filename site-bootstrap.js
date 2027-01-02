@@ -162,8 +162,9 @@
   }
 
   function hold(mode) {
-    if (state.revealed || !mode) return;
-    root.setAttribute("data-site-boot", mode);
+    /* Больше не скрываем страницу: экран LSPD OS // SYNC не блокирует рендер.
+       Конфиг применяется фоном через CSS-переменные без чёрного экрана. */
+    state.held = !!mode;
   }
 
   function reveal() {

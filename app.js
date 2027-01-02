@@ -1243,12 +1243,12 @@ function showBootOverlay() {
     <div class="boot-text">Подключение к серверу…</div>
   </div>`;
   document.body.appendChild(el);
-  // Страхующий таймаут: оверлей в любом случае снимется через 4.5с и не заблокирует интерфейс
+  // Страхующий таймаут: оверлей в любом случае снимется через 2.5с и не заблокирует интерфейс
   bootTimer = setTimeout(() => {
     bootTimer = null;
     if (!S.profile) showAuth(); // сессия так и не подтвердилась — возвращаем экран входа
     hideBootOverlay();
-  }, 4500);
+  }, 2500);
 }
 
 function hideBootOverlay() {
@@ -4710,6 +4710,8 @@ if (S.sessionId) {
   document.getElementById("authScreen").classList.add("hidden");
   document.getElementById("appScreen").classList.remove("hidden");
   document.getElementById("btnLogout").onclick = doLogout;
+  /* Каркас рисуем сразу (без ожидания Supabase): навигация уточнится после sessionCheck */
+  try { renderNav(); } catch (error) { console.error("[boot] renderNav:", error); }
   showBootOverlay();
   /* Сначала подтверждаем сессию по бессрочному токену,
      затем запускаем опрос данных. */
