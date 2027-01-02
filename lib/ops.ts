@@ -370,6 +370,9 @@ async function reportsForSession(se: Session, body: any): Promise<OpResult> {
 export const opRoster: OpFn = async (se) => {
   const blocked = needProfile(se);
   if (blocked) return blocked;
+  if (!isDev(se.profile) && !canPerm(se.profile, "can_view_roster", se.matrix)) {
+    return deny("Раздел «Состав отдела» доступен по праву «Просмотр состава отдела».");
+  }
   const rows = await selectUsers();
   const users = rows.map(rosterUser).filter(Boolean);
   return ok({ users, total: users.length });
@@ -610,22 +613,25 @@ export const opDelete: OpFn = async (se, body) => {
   const col = String(body?.col || "");
   const id = String(body?.id || "");
   const p = se.profile as UserRow;
-  /* Полное удаление записей разрешено Developer (99) и Curator of PTD (7) */
-  const mayWipe = isDev(p) || positionOf(p) === "curator";
+  /* Удаление записей: права матрицы (Developer — всегда) */
+  const mayWipeReports = isDev(p) || canPerm(p, "can_delete_reports", se.matrix);
+  const mayWipeApps = isDev(p) || canPerm(p, "can_delete_academy_apps", se.matrix);
 
   if (col === "users") {
     const target = await getUserById(id);
     if (!target) return fail("not-found", "Аккаунт не найден.", 404);
     if (positionOf(target) === "developer") return deny("Нельзя удалить аккаунт разработчика.");
     if (id === se.userId) return deny("Нельзя удалить свой аккаунт.");
-    const mayManage = isDev(p) || (canPerm(p, "can_manage_staff", se.matrix) && levelOf(target) < levelOf(p));
+    const mayManage = isDev(p)
+      || ((canPerm(p, "can_delete_users", se.matrix) || canPerm(p, "can_manage_staff", se.matrix))
+        && levelOf(target) < levelOf(p));
     if (!mayManage) return deny("Недостаточно прав: можно удалять только сотрудников ниже своей должности.");
     await deleteUser(id);
     return ok(true);
   }
 
   if (col === "reports") {
-    if (!mayWipe) return deny("Удалять отчёты может только Developer или Curator of PTD.");
+    if (!mayWipeReports) return deny("Удалять отчёты можно по праву «Удаление отчётов из базы».");
     const current = await getReport(id);
     if (!current) return fail("not-found", "Отчёт не найден.", 404);
     await deleteReport(id);
@@ -634,7 +640,7 @@ export const opDelete: OpFn = async (se, body) => {
   }
 
   if (col === "applications") {
-    if (!mayWipe) return deny("Удалять заявки может только Developer или Curator of PTD.");
+    if (!mayWipeApps) return deny("Удалять заявки можно по праву «Удаление заявок из базы».");
     const kind = kindOf(body?.kind) ? kindOf(body.kind)!.key : String(body?.kind || "academy");
     const current = await getApplication(kind, id);
     if (!current) return fail("not-found", "Заявка не найдена.", 404);
@@ -712,8 +718,8 @@ export const opStaffCreate: OpFn = async (se, body) => {
   if (password.length < 6) return fail("invalid-argument", "Пароль минимум 6 символов.");
   if (!POSITIONS[role]) return fail("invalid-argument", "Выберите должность из списка PTD.");
 
-  if (!(isDev(p) || canPerm(p, "can_manage_staff", se.matrix))) {
-    return deny("Создавать аккаунты может руководство с правом «Управление составом» или Developer.");
+  if (!(isDev(p) || canPerm(p, "can_manage_users", se.matrix) || canPerm(p, "can_manage_staff", se.matrix))) {
+    return deny("Создавать аккаунты можно по праву «Назначение и изменение должностей».");
   }
   if (role === "developer" && !isDev(p)) return deny("Создать разработчика может только разработчик.");
   if (!isDev(p) && POSITIONS[role].level >= levelOf(p)) {
@@ -759,7 +765,7 @@ export const opStaffUpdate: OpFn = async (se, body) => {
   const before = { position: positionOf(target), nickname: String(target.nickname || "") };
 
   const dev = isDev(p);
-  const mayManage = dev || (canPerm(p, "can_manage_staff", se.matrix) && levelOf(target) < levelOf(p));
+  const mayManage = dev || ((canPerm(p, "can_manage_users", se.matrix) || canPerm(p, "can_manage_staff", se.matrix)) && levelOf(target) < levelOf(p));
   if (!mayManage) return deny("Недостаточно прав для изменения этого сотрудника.");
   if (positionOf(target) === "developer" && !dev) return deny("Нельзя изменить аккаунт разработчика.");
 
@@ -1265,8 +1271,8 @@ export const opPayoutMark: OpFn = async (se, body) => {
   if (blocked) return blocked;
   const p = se.profile as UserRow;
   const myLevel = levelOf(p);
-  if (!isDev(p) && myLevel < (POSITIONS.commander?.level ?? 5)) {
-    return deny("Подтверждать выплаты может Commander of PTD и выше.");
+  if (!(isDev(p) || canPerm(p, "can_mark_payouts_paid", se.matrix))) {
+    return deny("Подтверждать выплаты можно по праву «Отметка Выплачено в игре».");
   }
 
   const userId = String(body?.userId || "").trim();
@@ -1298,8 +1304,8 @@ export const opSecurityLogs: OpFn = async (se, body) => {
   const blocked = needProfile(se);
   if (blocked) return blocked;
   const p = se.profile as UserRow;
-  if (!(isDev(p) || positionOf(p) === "curator")) {
-    return deny("Журнал входов доступен Developer и Curator of PTD.");
+  if (!(isDev(p) || canPerm(p, "can_view_security_logs", se.matrix))) {
+    return deny("Журнал входов доступен по праву «Журнал входов и IP-аудит».");
   }
   const limit = Math.min(500, Math.max(1, Math.floor(Number(body?.limit) || 300)));
   const rows = await selectSecurityLogs(limit);
@@ -1320,7 +1326,8 @@ export const opSecurityLogs: OpFn = async (se, body) => {
 export const FEEDBACK_RATE_MS = 30 * 60 * 1000;   // 1 отправка / 30 минут
 const FEEDBACK_ROLES_LEVEL = 5;                    // Commander и выше
 
-const canSeeFeedback = (p: UserRow): boolean => isDev(p) || levelOf(p) >= FEEDBACK_ROLES_LEVEL;
+const canSeeFeedback = (p: UserRow, matrix?: unknown): boolean =>
+  isDev(p) || canPerm(p, "can_manage_feedback", matrix || {});
 
 export const opFeedbackCaptcha: OpFn = async () => ok(await captchaQuestion());
 
@@ -1362,7 +1369,7 @@ export const opFeedbackSend: OpFn = async (_se, body, ctx) => {
 export const opFeedbackList: OpFn = async (se, body) => {
   const blocked = needProfile(se);
   if (blocked) return blocked;
-  if (!canSeeFeedback(se.profile as UserRow)) return deny("Обращения доступны Commander of PTD и выше.");
+  if (!canSeeFeedback(se.profile as UserRow, se.matrix)) return deny("Обращения доступны по праву «Жалобы и благодарности».");
   const limit = Math.min(500, Math.max(1, Math.floor(Number(body?.limit) || 300)));
   const rows = await selectFeedback(limit);
   return ok(rows.map((row) => ({
@@ -1380,7 +1387,7 @@ export const opFeedbackList: OpFn = async (se, body) => {
 export const opFeedbackMark: OpFn = async (se, body) => {
   const blocked = needProfile(se);
   if (blocked) return blocked;
-  if (!canSeeFeedback(se.profile as UserRow)) return deny("Недостаточно прав.");
+  if (!canSeeFeedback(se.profile as UserRow, se.matrix)) return deny("Недостаточно прав.");
   const id = String(body?.id || "").trim();
   if (!id) return fail("invalid-argument", "Не указано обращение.");
   const status = body?.status === "new" ? "new" : "reviewed";
@@ -1391,7 +1398,7 @@ export const opFeedbackMark: OpFn = async (se, body) => {
 export const opFeedbackDelete: OpFn = async (se, body) => {
   const blocked = needProfile(se);
   if (blocked) return blocked;
-  if (!canSeeFeedback(se.profile as UserRow)) return deny("Недостаточно прав.");
+  if (!canSeeFeedback(se.profile as UserRow, se.matrix)) return deny("Недостаточно прав.");
   const id = String(body?.id || "").trim();
   if (!id) return fail("invalid-argument", "Не указано обращение.");
   await deleteFeedback(id);

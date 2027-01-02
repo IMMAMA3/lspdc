@@ -28,17 +28,45 @@ export const POSITIONS: Record<string, PositionMeta> = {
 
 /** Человеко-читаемые названия прав (вкладка «Права должностей»). */
 export const PERM_LABELS: Record<string, string> = {
-  can_submit_reports: "Сдача отчётов инструктора",
+  /* А. Отчёты и обучение */
+  can_submit_reports: "Сдача отчётов об экзаменах и лекциях",
   can_view_own_reports: "Просмотр своих отчётов",
   can_view_all_reports: "Просмотр всех отчётов отдела",
-  can_review_reports: "Одобрение / отклонение отчётов",
-  can_view_academy_apps: "Просмотр заявок (Академия и Контракт)",
-  can_review_academy_apps: "Одобрение / отклонение заявок (Академия и Контракт)",
-  can_edit_academy_form: "Настройка форм заявлений и приём (Академия и Контракт)",
+  can_review_reports: "Одобрение и отклонение отчётов инструкторов",
+  can_delete_reports: "Удаление отчётов из базы",
+  can_use_exam_trainer: "Доступ к тренажёру экзамена",
+  /* Б. Заявки и обращения граждан */
+  can_view_academy_apps: "Просмотр заявок в Академию и на Контракт",
+  can_review_academy_apps: "Одобрение и отклонение заявок",
+  can_delete_academy_apps: "Удаление заявок из базы",
+  can_manage_feedback: "Просмотр и удаление жалоб/благодарностей",
+  /* В. Выплаты и финансы */
+  can_view_payouts: "Просмотр ведомости выплат и премий",
+  can_mark_payouts_paid: "Отметка «Выплачено в игре»",
+  /* Г. Состав, дисциплина и кадры */
+  can_view_roster: "Просмотр раздела «Состав отдела»",
+  can_manage_users: "Назначение и изменение должностей",
+  can_delete_users: "Удаление аккаунтов сотрудников",
+  can_issue_warnings: "Выдача и снятие выговоров",
+  /* Д. Логи, безопасность и система */
+  can_view_audit_logs: "Просмотр общих логов действий отдела",
+  can_view_security_logs: "Просмотр журнала входов и IP-аудита",
+  can_manage_permissions: "Изменение матрицы «Права должностей»",
+  can_manage_site_config: "Конфигуратор сайта и кастомные префиксы",
+  /* Совместимость со старыми ключами */
+  can_edit_academy_form: "Настройка форм заявлений и приём",
   can_view_logs: "Просмотр живых логов LSPD",
-  can_manage_staff: "Управление составом (назначение/смена должностей ниже своей)",
-  can_issue_sanctions: "Выдача выговоров / санкций внутри отдела",
+  can_manage_staff: "Управление составом (legacy)",
+  can_issue_sanctions: "Выговоры / санкции (legacy)",
 };
+
+/** Новые права: при первом запуске на старой БД подставляем дефолты. */
+export const NEW_PERM_KEYS: string[] = [
+  "can_delete_reports", "can_use_exam_trainer", "can_delete_academy_apps", "can_manage_feedback",
+  "can_view_payouts", "can_mark_payouts_paid", "can_view_roster", "can_manage_users",
+  "can_delete_users", "can_issue_warnings", "can_view_audit_logs", "can_view_security_logs",
+  "can_manage_permissions", "can_manage_site_config",
+];
 
 export const PERM_KEYS: string[] = Object.keys(PERM_LABELS);
 
@@ -50,20 +78,30 @@ export const PERM_KEYS: string[] = Object.keys(PERM_LABELS);
  *   curator — все 10 прав.
  */
 export const DEFAULT_MATRIX: Record<string, string[]> = {
-  student: ["can_submit_reports", "can_view_own_reports"],
-  officer: ["can_submit_reports", "can_view_own_reports"],
-  instructor: ["can_submit_reports", "can_view_own_reports"],
+  student: ["can_submit_reports", "can_view_own_reports", "can_view_roster", "can_use_exam_trainer"],
+  officer: ["can_submit_reports", "can_view_own_reports", "can_view_roster", "can_use_exam_trainer"],
+  instructor: ["can_submit_reports", "can_view_own_reports", "can_view_roster", "can_use_exam_trainer", "can_view_payouts"],
   dc: [
-    "can_submit_reports",
-    "can_view_own_reports",
-    "can_view_all_reports",
-    "can_review_reports",
-    "can_view_academy_apps",
-    "can_review_academy_apps",
-    "can_view_logs",
+    "can_submit_reports", "can_view_own_reports", "can_view_all_reports", "can_review_reports",
+    "can_view_academy_apps", "can_review_academy_apps", "can_view_logs", "can_view_audit_logs",
+    "can_view_roster", "can_use_exam_trainer", "can_view_payouts",
   ],
-  commander: PERM_KEYS.slice(0, 9),
-  assistant_curator: PERM_KEYS.slice(0, 9),
+  commander: [
+    "can_submit_reports", "can_view_own_reports", "can_view_all_reports", "can_review_reports",
+    "can_delete_reports", "can_use_exam_trainer", "can_view_academy_apps", "can_review_academy_apps",
+    "can_delete_academy_apps", "can_manage_feedback", "can_view_payouts", "can_mark_payouts_paid",
+    "can_view_roster", "can_manage_users", "can_delete_users", "can_issue_warnings",
+    "can_view_audit_logs", "can_view_security_logs", "can_edit_academy_form", "can_view_logs",
+    "can_manage_staff", "can_issue_sanctions",
+  ],
+  assistant_curator: [
+    "can_submit_reports", "can_view_own_reports", "can_view_all_reports", "can_review_reports",
+    "can_delete_reports", "can_use_exam_trainer", "can_view_academy_apps", "can_review_academy_apps",
+    "can_delete_academy_apps", "can_manage_feedback", "can_view_payouts", "can_mark_payouts_paid",
+    "can_view_roster", "can_manage_users", "can_delete_users", "can_issue_warnings",
+    "can_view_audit_logs", "can_view_security_logs", "can_edit_academy_form", "can_view_logs",
+    "can_manage_staff", "can_issue_sanctions",
+  ],
   curator: PERM_KEYS.slice(0),
 };
 
@@ -93,7 +131,14 @@ export function normalizeMatrix(raw: unknown): Matrix {
   const out: Matrix = {};
   for (const key of Object.keys(POSITIONS)) {
     if (key === "developer") continue; // у разработчика всегда полный доступ
-    const list = Array.isArray(src[key]) ? (src[key] as unknown[]).map(String) : DEFAULT_MATRIX[key] || [];
+    const base = DEFAULT_MATRIX[key] || [];
+    const stored = Array.isArray(src[key]) ? (src[key] as unknown[]).map(String) : null;
+    /* Старая запись в БД без новых ключей → подставляем дефолты для новых прав */
+    const list = stored
+      ? (NEW_PERM_KEYS.some((perm) => stored.includes(perm))
+        ? stored
+        : [...stored, ...base.filter((perm) => NEW_PERM_KEYS.includes(perm))])
+      : base;
     out[key] = PERM_KEYS.filter((perm) => list.includes(perm));
   }
   return out;
