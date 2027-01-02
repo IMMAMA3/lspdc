@@ -41,8 +41,10 @@ import {
   getUserById,
   insertApplication,
   insertHistory,
+  insertNotification,
   insertReport,
   insertUser,
+  markNotificationsRead,
   mergeSetting,
   putSetting,
   rateLimitLeft,
@@ -50,10 +52,12 @@ import {
   selectApplicationsByNick,
   selectBalances,
   selectHistory,
+  selectNotifications,
   selectReports,
   selectRolePermissions,
   selectUsers,
   setBalance,
+  countUnreadNotifications,
   touchRateLimit,
   updateApplication,
   updateReport,
@@ -81,6 +85,7 @@ import {
   applicationView,
   balanceView,
   historyView,
+  notificationView,
   profileView,
   publicUser,
   reportView,
@@ -159,6 +164,49 @@ const withSession = (user: UserRow, matrix: Matrix): any => ({
 const myNick = (se: Session): string => readableName(se.profile?.nickname || "");
 const needProfile = (se: Session): OpResult | null =>
   se.profile ? null : fail("unauthenticated", "Сессия не найдена. Войдите заново.", 401);
+
+/* ------------------------- Уведомления ------------------------- */
+/*  Таблица notifications (supabase/schema.sql). Тексты — строго по
+    шаблонам: никнеймы берутся «как в базе» (Имя_Фамилия). */
+
+/** Никнейм как в базе: с подчёркиванием, без «очеловечивания». */
+const rawNick = (value: unknown): string => String(value ?? "").trim();
+
+/** Краткая дата отчёта: ДД.ММ (UTC — серверы Vercel живут в UTC). */
+function shortDate(value: unknown): string {
+  const date = new Date(String(value || ""));
+  if (!Number.isFinite(date.getTime())) return "";
+  const day = String(date.getUTCDate()).padStart(2, "0");
+  const month = String(date.getUTCMonth() + 1).padStart(2, "0");
+  return `${day}.${month}`;
+}
+
+/** Тип экзамена из снимка формы отчёта (поле с «экзамен» в названии). */
+function examTypeOf(report: ReportRow): string {
+  const content = (report?.content || {}) as Record<string, any>;
+  const answers = (content.answers && typeof content.answers === "object" ? content.answers : {}) as Record<string, any>;
+  const snapshot = Array.isArray(content.formSnapshot) ? content.formSnapshot : [];
+  const field = snapshot.find((item: any) => item && /экзамен/i.test(String(item.label || "")));
+
+  const candidates: unknown[] = [];
+  if (field?.id) candidates.push(answers[String(field.id)]);
+  // Снимка формы может не быть (старые отчёты) — тогда ищем поле по ключу ответа
+  for (const [key, value] of Object.entries(answers)) {
+    if (/exam|экз/i.test(key)) candidates.push(value);
+  }
+  for (const value of candidates) {
+    const text = (Array.isArray(value) ? value.join(", ") : String(value ?? "")).trim();
+    if (text) return text;
+  }
+  return "";
+}
+
+/** Запись уведомления: сбой базы не должен ломать основную операцию. */
+async function notify(userId: unknown, message: string, type = "info"): Promise<void> {
+  const key = rawNick(userId);
+  if (!key || !message) return;
+  await insertNotification({ userId: key, message, type }).catch(() => {});
+}
 
 /* ----------------------------- Вход ----------------------------- */
 
@@ -657,6 +705,10 @@ export const opStaffUpdate: OpFn = async (se, body) => {
   const target = await getUserById(id);
   if (!target) return fail("not-found", "Сотрудник не найден.", 404);
 
+  /* Снимок «до» обновления: нужен для уведомления о смене должности
+     (объект target может быть изменён самим updateUser). */
+  const before = { position: positionOf(target), nickname: String(target.nickname || "") };
+
   const dev = isDev(p);
   const mayManage = dev || (canPerm(p, "can_manage_staff", se.matrix) && levelOf(target) < levelOf(p));
   if (!mayManage) return deny("Недостаточно прав для изменения этого сотрудника.");
@@ -700,6 +752,17 @@ export const opStaffUpdate: OpFn = async (se, body) => {
 
   if (!Object.keys(patch).length) return fail("invalid-argument", "Нет изменений для сохранения.");
   const fresh = await updateUser(id, patch);
+
+  /* Смена должности → персональное уведомление сотруднику (notifications).
+     Текст строго по шаблону:
+     «{TargetNickname}, твоя должность изменена на: {NewRole}. Изменил: {ActorNickname}» */
+  if (patch.role && patch.role !== before.position) {
+    const targetNick = rawNick(patch.nickname || before.nickname);
+    const newRole = POSITIONS[patch.role]?.title || String(patch.role);
+    const actorNick = rawNick(se.profile?.nickname);
+    await notify(id, `${targetNick}, твоя должность изменена на: ${newRole}. Изменил: ${actorNick}`, "role");
+  }
+
   return ok({ user: publicUser(fresh || { ...target, ...patch }) });
 };
 
@@ -754,6 +817,26 @@ export const opReview: OpFn = async (se, body) => {
       by: myNick(se),
     }).catch(() => {});
   }
+
+  /* Уведомление автору отчёта (notifications). Текст строго по шаблону:
+     «{AuthorNickname}, ваш отчёт ({ДД.ММ, тип экзамена}) был одобрен|отклонён. Рассмотрел: {ReviewerNickname}» */
+  if (report.author_id) {
+    // Никнейм автора — «как в базе» (Имя_Фамилия): берём из users, а если
+    // сотрудник удалён — из самого отчёта (author_nickname).
+    const author = await getUserById(report.author_id).catch(() => null);
+    const authorNick = rawNick(author?.nickname || report.author_nickname);
+    const meta = [shortDate(report.created_at), examTypeOf(report)].filter(Boolean).join(", ");
+    const details = meta ? `(${meta})` : `#${String(report.id).slice(0, 5).toUpperCase()}`;
+    const reviewerNick = rawNick(se.profile?.nickname);
+    const verdict = approve ? "был одобрен" : "был отклонён";
+    const reason = !approve && comment ? `. Причина: ${comment}` : "";
+    await notify(
+      report.author_id,
+      `${authorNick}, ваш отчёт ${details} ${verdict}. Рассмотрел: ${reviewerNick}${reason}`,
+      approve ? "report-approved" : "report-rejected",
+    );
+  }
+
   return ok(true);
 };
 
@@ -1096,6 +1179,34 @@ export const opAcademyReview: OpFn = async (se, body) => {
   return ok(true);
 };
 
+/* ------------------------------------------------------------
+   Уведомления (колокольчик в шапке /ptd)
+   ------------------------------------------------------------
+   Список читается при открытии /ptd и при клике на колокольчик —
+   фонового опроса нет. «Прочитать все» — одна операция.
+   ------------------------------------------------------------ */
+
+/** Уведомления текущего пользователя (новые сверху) + непрочитанные. */
+export const opNotificationsList: OpFn = async (se, body) => {
+  const blocked = needProfile(se);
+  if (blocked) return blocked;
+
+  const limit = Math.min(100, Math.max(1, Math.floor(Number(body?.limit) || 40)));
+  const [rows, unread] = await Promise.all([
+    selectNotifications(se.userId, limit),
+    countUnreadNotifications(se.userId).catch(() => 0),
+  ]);
+  return ok({ notifications: rows.map(notificationView).filter(Boolean), unread });
+};
+
+/** «Прочитать все»: помечает все уведомления пользователя прочитанными. */
+export const opNotificationsRead: OpFn = async (se) => {
+  const blocked = needProfile(se);
+  if (blocked) return blocked;
+  await markNotificationsRead(se.userId);
+  return ok({ unread: 0 });
+};
+
 /* ============================================================
    Реестр операций и публичный список
    ============================================================ */
@@ -1123,6 +1234,9 @@ export const OPS: Record<string, OpFn> = {
   // отчёты и выплаты
   review: opReview,
   deduct: opDeduct,
+  // уведомления (колокольчик в шапке)
+  notifications: opNotificationsList,
+  notificationsRead: opNotificationsRead,
   // матрица прав
   rbacGet: opRbacGet,
   rbacSave: opRbacSave,

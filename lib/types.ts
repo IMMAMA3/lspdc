@@ -11,6 +11,7 @@
  *    applications     — заявки Академии и Контракта (id, app_type, nickname, answers,
  *                       status, reviewer_nickname, review_comment, ip_hash, created_at)
  *    app_settings     — настройки (key, value, updated_at)
+ *    notifications    — уведомления сотрудников (id, user_id, message, type, is_read, created_at)
  *    balances, history, rate_limits — выплаты, журнал операций, антиспам
  * ============================================================
  */
@@ -113,4 +114,14 @@ export interface HistoryRow {
 export interface RateLimitRow {
   key: string;
   at: string;
+}
+
+/** notifications — персональные уведомления (колокольчик в шапке /ptd) */
+export interface NotificationRow {
+  id: string;
+  user_id: string;
+  message: string;
+  type: string | null;
+  is_read: boolean | null;
+  created_at: string;
 }

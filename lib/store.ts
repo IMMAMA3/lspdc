@@ -18,6 +18,7 @@ import type {
   ApplicationRow,
   BalanceRow,
   HistoryRow,
+  NotificationRow,
   ReportRow,
   SettingRow,
   UserRow,
@@ -356,6 +357,69 @@ export async function updateApplication(id: string, patch: Partial<ApplicationRo
   const { data, error } = await sb().from("applications").update(patch).eq("id", key).select("*").maybeSingle();
   if (error) throw dbError(error, "applications");
   return (data as ApplicationRow) || null;
+}
+
+/* =========================== notifications =========================== */
+
+/** Уведомления сотрудника: новые сверху (по умолчанию 40 последних). */
+export async function selectNotifications(userId: string, limit = 40): Promise<NotificationRow[]> {
+  const key = String(userId || "").trim();
+  if (!key) return [];
+  const { data, error } = await sb()
+    .from("notifications")
+    .select("*")
+    .eq("user_id", key)
+    .order("created_at", { ascending: false })
+    .limit(Math.min(200, Math.max(1, Math.floor(Number(limit) || 40))));
+  if (error) throw dbError(error, "notifications");
+  return (data || []) as NotificationRow[];
+}
+
+/** Сколько непрочитанных у сотрудника (счётчик на колокольчике). */
+export async function countUnreadNotifications(userId: string): Promise<number> {
+  const key = String(userId || "").trim();
+  if (!key) return 0;
+  const { count, error } = await sb()
+    .from("notifications")
+    .select("id", { count: "exact", head: true })
+    .eq("user_id", key)
+    .eq("is_read", false);
+  if (error) throw dbError(error, "notifications");
+  return Number(count) || 0;
+}
+
+export interface NewNotification {
+  userId: string;
+  message: string;
+  type?: string;
+}
+
+/** Создание уведомления (события: смена должности, решение по отчёту). */
+export async function insertNotification(note: NewNotification): Promise<void> {
+  const key = String(note.userId || "").trim();
+  if (!key) throw new DbError("Некорректный получатель уведомления.", "invalid-argument");
+  const { error } = await sb()
+    .from("notifications")
+    .insert({
+      id: randomUUID(),
+      user_id: key,
+      message: String(note.message || ""),
+      type: note.type || "info",
+      is_read: false,
+    });
+  if (error) throw dbError(error, "notifications");
+}
+
+/** «Прочитать все»: помечает все уведомления сотрудника прочитанными. */
+export async function markNotificationsRead(userId: string): Promise<void> {
+  const key = String(userId || "").trim();
+  if (!key) throw new DbError("Некорректный сотрудник для уведомлений.", "invalid-argument");
+  const { error } = await sb()
+    .from("notifications")
+    .update({ is_read: true })
+    .eq("user_id", key)
+    .eq("is_read", false);
+  if (error) throw dbError(error, "notifications");
 }
 
 /* =========================== app_settings =========================== */

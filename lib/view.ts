@@ -18,7 +18,7 @@ import {
   type Matrix,
 } from "./rbac";
 import { readableName } from "./text";
-import type { ApplicationRow, BalanceRow, HistoryRow, ReportRow, UserRow } from "./types";
+import type { ApplicationRow, BalanceRow, HistoryRow, NotificationRow, ReportRow, UserRow } from "./types";
 
 export const msOf = (value: unknown): number => {
   const time = Date.parse(String(value || ""));
@@ -161,3 +161,18 @@ export const STATUS_RU: Record<string, string> = {
   approved: "Одобрено",
   rejected: "Отклонено",
 };
+
+/**
+ * Уведомление сотрудника (колокольчик в шапке /ptd).
+ * Клиенту отдаётся только текст, тип, флаг прочтения и время.
+ */
+export function notificationView(row: NotificationRow): any {
+  if (!row) return null;
+  return {
+    id: row.id,
+    message: String(row.message || ""),
+    type: row.type || "info",
+    isRead: row.is_read === true,
+    createdAt: msOf(row.created_at),
+  };
+}
